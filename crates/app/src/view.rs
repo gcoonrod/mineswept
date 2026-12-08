@@ -1,0 +1,151 @@
+//! Tile entities: a view of the board, changed only by played events.
+
+use bevy::prelude::*;
+use mineswept_core::{Board, Pos};
+
+/// Side length of a tile, in logical pixels.
+pub const TILE_SIZE: f32 = 40.0;
+/// Space between tiles.
+const GAP: f32 = 3.0;
+/// Shifts the board down to leave room for the HUD.
+const BOARD_OFFSET_Y: f32 = -20.0;
+
+pub const BACKGROUND: Color = Color::srgb(0.09, 0.1, 0.13);
+pub const HIDDEN: Color = Color::srgb(0.24, 0.3, 0.43);
+pub const HIDDEN_HOVER: Color = Color::srgb(0.32, 0.4, 0.56);
+pub const REVEALED: Color = Color::srgb(0.84, 0.86, 0.9);
+pub const FLAGGED: Color = Color::srgb(0.93, 0.55, 0.2);
+pub const DETONATED: Color = Color::srgb(0.86, 0.2, 0.2);
+pub const MINE: Color = Color::srgb(0.45, 0.16, 0.18);
+pub const WRONG_FLAG: Color = Color::srgb(0.55, 0.5, 0.5);
+
+/// A board tile. `label` is the child entity showing its number or marker.
+#[derive(Component)]
+pub struct Tile {
+    pub pos: Pos,
+    pub label: Entity,
+}
+
+/// What a tile currently shows. Trails the board while events are queued.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shown {
+    Hidden,
+    Flagged,
+    Revealed,
+    /// A mine or wrong flag shown at the end of a game.
+    Final,
+}
+
+/// Tile entities indexed `y * width + x`, rebuilt with each board.
+#[derive(Resource, Default)]
+pub struct TileIndex {
+    width: u16,
+    entities: Vec<Entity>,
+}
+
+impl TileIndex {
+    pub fn get(&self, pos: Pos) -> Option<Entity> {
+        if pos.x >= self.width {
+            return None;
+        }
+        let index = usize::from(pos.y) * usize::from(self.width) + usize::from(pos.x);
+        self.entities.get(index).copied()
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<TileIndex>()
+        .add_systems(Startup, |mut commands: Commands| {
+            commands.spawn(Camera2d);
+        });
+}
+
+/// Spawns one hidden tile per board position, centred in the window.
+pub fn spawn_board(commands: &mut Commands, board: &Board) {
+    let view = board.view();
+    let step = TILE_SIZE + GAP;
+    let origin = Vec2::new(
+        -(f32::from(view.width()) - 1.0) * step / 2.0,
+        (f32::from(view.height()) - 1.0) * step / 2.0 + BOARD_OFFSET_Y,
+    );
+    let mut entities = Vec::with_capacity(usize::from(view.width()) * usize::from(view.height()));
+    for (pos, _) in view.tiles() {
+        let label = commands
+            .spawn((
+                Text2d::new(""),
+                TextFont::from_font_size(FontSize::Px(22.0)),
+                TextColor(Color::BLACK),
+                Transform::from_xyz(0.0, 0.0, 1.0),
+            ))
+            .id();
+        // Board rows grow downwards; Bevy's y axis grows upwards.
+        let translation = origin + Vec2::new(f32::from(pos.x) * step, -f32::from(pos.y) * step);
+        let tile = commands
+            .spawn((
+                Tile { pos, label },
+                Shown::Hidden,
+                Sprite::from_color(HIDDEN, Vec2::splat(TILE_SIZE)),
+                Transform::from_translation(translation.extend(0.0)),
+                Pickable::default(),
+            ))
+            .add_child(label)
+            .observe(crate::input::on_tile_click)
+            .observe(on_hover::<PointerOver>(true))
+            .observe(on_hover::<PointerOut>(false))
+            .id();
+        entities.push(tile);
+    }
+    commands.insert_resource(TileIndex {
+        width: view.width(),
+        entities,
+    });
+}
+
+/// Highlights hidden, unflagged tiles while the pointer is over them.
+fn on_hover<E: EntityEvent>(over: bool) -> impl Fn(On<E>, Query<(&Shown, &mut Sprite)>) {
+    move |event, mut tiles| {
+        if let Ok((Shown::Hidden, mut sprite)) = tiles.get_mut(event.event_target()) {
+            sprite.color = if over { HIDDEN_HOVER } else { HIDDEN };
+        }
+    }
+}
+
+/// Colour of each number, 1 to 8.
+pub fn number_color(value: u8) -> Color {
+    match value {
+        1 => Color::srgb(0.15, 0.35, 0.85),
+        2 => Color::srgb(0.15, 0.55, 0.25),
+        3 => Color::srgb(0.8, 0.2, 0.2),
+        4 => Color::srgb(0.25, 0.15, 0.6),
+        5 => Color::srgb(0.55, 0.15, 0.15),
+        6 => Color::srgb(0.1, 0.5, 0.55),
+        7 => Color::BLACK,
+        _ => Color::srgb(0.4, 0.4, 0.4),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_number_has_its_own_colour() {
+        let colours: Vec<Color> = (1..=8).map(number_color).collect();
+        for (i, a) in colours.iter().enumerate() {
+            for b in &colours[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn index_rejects_positions_off_the_board() {
+        let index = TileIndex {
+            width: 2,
+            entities: vec![Entity::PLACEHOLDER; 4],
+        };
+        assert!(index.get(Pos::new(1, 1)).is_some());
+        assert!(index.get(Pos::new(2, 0)).is_none());
+        assert!(index.get(Pos::new(0, 2)).is_none());
+    }
+}
