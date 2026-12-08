@@ -1,3 +1,5 @@
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy"]
+# The web build (scripts/build-web.sh) and CI's wasm check need this target.
+targets = ["wasm32-unknown-unknown"]
