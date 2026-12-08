@@ -23,7 +23,7 @@ if [[ "$installed" != "$locked" ]]; then
     exit 1
 fi
 
-cargo build --profile web --target "$target" -p mineswept-app
+cargo build --locked --profile web --target "$target" -p mineswept-app
 
 rm -rf "$out"
 wasm-bindgen --target web --no-typescript \

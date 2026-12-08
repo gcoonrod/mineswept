@@ -16,13 +16,15 @@ in [`openspec/changes/`](openspec/changes/) and finished work in
 
 ```
 Cargo.toml          workspace manifest: shared version, edition, lints, web profile
-rust-toolchain.toml pinned stable toolchain
+rust-toolchain.toml pinned stable toolchain, with the wasm target
 .cargo/config.toml  the `cargo dev` alias
+.github/workflows/  CI (runs scripts/ci.sh)
 crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
 scripts/
   build-web.sh      browser build into target/web/
+  ci.sh             every check CI runs
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
@@ -97,6 +99,34 @@ python3 -m http.server --directory target/web 8000  # then open http://localhost
 The script checks the `wasm-bindgen-cli` version, builds with the size-tuned
 `web` profile and writes `index.html`, the JS glue and the `.wasm` (about
 27 MB, 7 MB gzipped) into `target/web/`.
+
+## Continuous integration
+
+`scripts/ci.sh` runs the same checks as CI, cheapest first, and stops at the
+first failure with `FAILED: <check>`:
+
+| Check | Command |
+|---|---|
+| `fmt` | `cargo fmt --all --check` |
+| `clippy (player)` | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
+| `clippy (dev)` | the same with `--features mineswept-app/dev` |
+| `test` | `cargo test --locked --workspace --features mineswept-app/dev` |
+| `wasm check` | `cargo check --locked --target wasm32-unknown-unknown -p mineswept-app` |
+
+`scripts/ci.sh web` runs the full web build (see [Web build](#web-build)) and
+checks its output. Every build uses `Cargo.lock` as committed: if a manifest
+change needs a lockfile update, run a plain `cargo build` and commit the result.
+
+On GitHub, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs both modes,
+as two parallel jobs, on pushes to `develop`, `main` and `release/**`, and on
+pull requests into `develop` and `main`. A newer push cancels the older run.
+The `web` job's output is attached to each run as the `mineswept-web` artifact
+(kept 14 days): download it from the run's summary page, unzip it and serve it
+as in [Web build](#web-build).
+
+To change the scripts or the workflow, lint them with
+`shellcheck scripts/*.sh` and `actionlint` (`brew install shellcheck actionlint`).
+Third-party actions are pinned to commit SHAs, with the release tag in a comment.
 
 ## Workflow
 
