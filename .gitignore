@@ -1,0 +1,16 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Bevy / WASM builds
+/dist/
+*.wasm
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local Claude Code settings
+.claude/settings.local.json

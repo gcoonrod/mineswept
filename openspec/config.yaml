@@ -1,0 +1,36 @@
+schema: spec-driven
+
+context: |
+  Mineswept: a roguelite with meta-progression built on minesweeper. Runs descend a
+  layered, branching dungeon (acts ending in boss boards); the dungeon map is itself
+  a fogged minesweeper-style board with danger numbers. Rooms: boards, elites, shops,
+  NPC encounters (one-off choice events and puzzle encounters), rest, treasure.
+  Recurring NPCs tied to meta-progression are deferred until the save format is stable.
+  Keep all game content original; do not recreate any existing game.
+
+  Stack: Rust cargo workspace. Game rules live in engine-free crates (core, run, meta);
+  only crates/app depends on Bevy. Bevy owns no game rules: core state is held in a
+  resource, driven by Action -> Vec<GameEvent>, and entities are only a view of it.
+  Runs must be reproducible from a seed plus an action list; randomness uses a
+  value-stable, algorithm-named generator, never StdRng/SmallRng.
+  Bevy version is pinned; upgrades are their own change, done at milestone boundaries.
+
+  Process: Kanban (no sprints). One OpenSpec change = one card = one feature/<change-name>
+  branch from develop, merged to develop by pull request, archived after merge.
+  Git-flow: release/<x.y.z> branches cut when a milestone's cards are done, merged to
+  main and tagged vX.Y.Z; hotfix/ branches from main bump PATCH. Semver stays 0.x until
+  the game is fun and the save format is stable; after 1.0 a breaking save-format
+  change is a MAJOR bump.
+
+  Roadmap: v0.1 playable core, v0.2 solver + headless sim, v0.3 dungeon + fogged map,
+  v0.4 economy/relics, v0.5 encounters, v0.6 meta-progression, v0.7 content/juice,
+  v1.0 release candidate.
+
+rules:
+  proposal:
+    - Name the roadmap milestone the change belongs to
+  design:
+    - Keep game rules out of Bevy; state which crates the change touches
+  tasks:
+    - Tests and docs land in the same group as the code they cover
+    - Workflow follow-up names the feature branch and the pull request target (develop)
