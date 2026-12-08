@@ -7,8 +7,10 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-Pre-alpha, working toward v0.1 (playable core). Planned work lives in
-[`openspec/changes/`](openspec/changes/); see `board-core/proposal.md` for the roadmap.
+v0.1 (playable core): one playable board, on desktop and in the browser. The
+roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
+in [`openspec/changes/`](openspec/changes/) and finished work in
+[`openspec/specs/`](openspec/specs/).
 
 ## Workspace layout
 
