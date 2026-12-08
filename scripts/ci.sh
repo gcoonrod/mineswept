@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Runs the project's checks, the same way locally and in CI.
 #
-#   scripts/ci.sh        quick checks: fmt, clippy (player and dev builds),
-#                        tests, and a compile check for the web target
-#   scripts/ci.sh web    the full size-tuned web build (scripts/build-web.sh)
+#   scripts/ci.sh        every quick check: lint, test, and a compile check
+#                        for the web target
+#   scripts/ci.sh lint   fmt and clippy (player and dev builds)
+#   scripts/ci.sh test   all tests, with the dev feature
+#   scripts/ci.sh web    a playable web build with the quick `web-preview`
+#                        profile (scripts/build-web.sh web-preview)
+#
+# CI runs lint, test and web as parallel jobs; the web build covers the
+# compile check for the web target. Clippy and tests use the `ci` profile
+# (dependencies unoptimised, no debuginfo), which builds far faster than dev.
 #
 # Stops at the first failing check, names it and exits non-zero. Every build
 # uses Cargo.lock as committed (--locked): a stale lockfile fails.
@@ -32,20 +39,34 @@ web_output_complete() {
     return "$missing"
 }
 
+lint() {
+    step "fmt" cargo fmt --all --check
+    step "clippy (player)" cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
+    step "clippy (dev)" cargo clippy --locked --profile ci --workspace --all-targets --features mineswept-app/dev -- -D warnings
+}
+
+tests() {
+    step "test" cargo test --locked --profile ci --workspace --features mineswept-app/dev
+}
+
 case "${1:-check}" in
 check)
-    step "fmt" cargo fmt --all --check
-    step "clippy (player)" cargo clippy --locked --workspace --all-targets -- -D warnings
-    step "clippy (dev)" cargo clippy --locked --workspace --all-targets --features mineswept-app/dev -- -D warnings
-    step "test" cargo test --locked --workspace --features mineswept-app/dev
-    step "wasm check" cargo check --locked --target wasm32-unknown-unknown -p mineswept-app
+    lint
+    tests
+    step "wasm check" cargo check --locked --profile ci --target wasm32-unknown-unknown -p mineswept-app
+    ;;
+lint)
+    lint
+    ;;
+test)
+    tests
     ;;
 web)
-    step "web build" scripts/build-web.sh
+    step "web build" scripts/build-web.sh web-preview
     step "web output" web_output_complete
     ;;
 *)
-    echo "usage: $0 [check|web]" >&2
+    echo "usage: $0 [check|lint|test|web]" >&2
     exit 2
     ;;
 esac

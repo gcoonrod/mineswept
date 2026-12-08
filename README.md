@@ -98,7 +98,12 @@ python3 -m http.server --directory target/web 8000  # then open http://localhost
 
 The script checks the `wasm-bindgen-cli` version, builds with the size-tuned
 `web` profile and writes `index.html`, the JS glue and the `.wasm` (about
-27 MB, 7 MB gzipped) into `target/web/`.
+27 MB, 7 MB gzipped) into `target/web/`. The fat LTO in that profile takes a
+few minutes even when only the game's code changed.
+
+`./scripts/build-web.sh web-preview` builds with the `web-preview` profile
+instead, as CI does: no LTO, so it rebuilds in seconds, at about 43 MB (9 MB
+gzipped).
 
 ## Continuous integration
 
@@ -108,21 +113,38 @@ first failure with `FAILED: <check>`:
 | Check | Command |
 |---|---|
 | `fmt` | `cargo fmt --all --check` |
-| `clippy (player)` | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
+| `clippy (player)` | `cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings` |
 | `clippy (dev)` | the same with `--features mineswept-app/dev` |
-| `test` | `cargo test --locked --workspace --features mineswept-app/dev` |
-| `wasm check` | `cargo check --locked --target wasm32-unknown-unknown -p mineswept-app` |
+| `test` | `cargo test --locked --profile ci --workspace --features mineswept-app/dev` |
+| `wasm check` | `cargo check --locked --profile ci --target wasm32-unknown-unknown -p mineswept-app` |
 
-`scripts/ci.sh web` runs the full web build (see [Web build](#web-build)) and
-checks its output. Every build uses `Cargo.lock` as committed: if a manifest
-change needs a lockfile update, run a plain `cargo build` and commit the result.
+The `ci` profile builds dependencies unoptimised and without debuginfo, which
+is several times faster from a cold cache than the dev profile (whose
+dependencies are optimised for smooth local play).
 
-On GitHub, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs both modes,
-as two parallel jobs, on pushes to `develop`, `main` and `release/**`, and on
-pull requests into `develop` and `main`. A newer push cancels the older run.
+| Mode | Runs |
+|---|---|
+| `scripts/ci.sh` | every check above |
+| `scripts/ci.sh lint` | `fmt`, `clippy (player)`, `clippy (dev)` |
+| `scripts/ci.sh test` | `test` |
+| `scripts/ci.sh web` | `scripts/build-web.sh web-preview` (see [Web build](#web-build)), then checks its output |
+
+Every build uses `Cargo.lock` as committed: if a manifest change needs a
+lockfile update, run a plain `cargo build` and commit the result.
+
+On GitHub, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the
+`lint`, `test` and `web` modes as three parallel jobs on pushes to `develop`,
+`main` and `release/**`, on pull requests into `develop` and `main`, and on
+manual runs. The web build stands in for the `wasm check`. A newer push cancels
+the older run. Pushes and manual runs save each job's build cache; pull requests
+restore the one saved by `develop`. With a warm cache a run takes a few
+minutes; after `Cargo.lock` or the stable toolchain changes, the first run
+rebuilds every dependency and takes longer.
+
 The `web` job's output is attached to each run as the `mineswept-web` artifact
 (kept 14 days): download it from the run's summary page, unzip it and serve it
-as in [Web build](#web-build).
+as in [Web build](#web-build). It's the quick `web-preview` build, not the
+size-tuned one.
 
 To change the scripts or the workflow, lint them with
 `shellcheck scripts/*.sh` and `actionlint` (`brew install shellcheck actionlint`).

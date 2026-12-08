@@ -22,10 +22,12 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  check:
-    name: fmt, clippy, test, wasm check
+  # lint, test and web each build the dependencies once, in parallel; see the
+  # "Continuous integration" section of the README.
+  lint:
+    name: fmt, clippy
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -37,24 +39,45 @@ jobs:
             libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
 
       # The toolchain, components and wasm target come from rust-toolchain.toml.
+      # Pull requests restore the cache saved by develop; they never save one.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
-      - name: Checks
-        run: scripts/ci.sh
+      - name: Lint
+        run: scripts/ci.sh lint
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Test
+        run: scripts/ci.sh test
 
   web:
     name: web build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: web
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # wasm-bindgen-cli must match the wasm-bindgen crate in Cargo.lock.
       - name: Read wasm-bindgen version
@@ -67,6 +90,8 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.versions.outputs.wasm-bindgen }}
 
+      # The quick web-preview profile; scripts/build-web.sh's default builds
+      # the full size-tuned module.
       - name: Web build
         run: scripts/ci.sh web
 
