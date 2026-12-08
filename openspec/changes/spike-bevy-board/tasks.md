@@ -23,7 +23,7 @@ Time-box: 3 working sessions in total. When it runs out, skip to group 4 and rec
 ## 4. Findings
 
 - [x] 4.1 Write `docs/spikes/bevy-board.md` answering questions 1-9 from proposal.md, including the recommended Bevy version to pin and every `core` interface change proposed; verify each question has an answer or is explicitly marked open
-- [ ] 4.2 Merge only `docs/spikes/bevy-board.md` into `develop` through a pull request from a separate `feature/spike-bevy-board-notes` branch; verify `develop` contains the notes and no spike code
+- [x] 4.2 Merge only `docs/spikes/bevy-board.md` into `develop` through a pull request from a separate `feature/spike-bevy-board-notes` branch; verify `develop` contains the notes and no spike code
 
 ## Workflow follow-up
 
