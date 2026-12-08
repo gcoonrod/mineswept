@@ -15,3 +15,13 @@ pedantic = { level = "warn", priority = -1 }
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Size-tuned web builds (see scripts/build-web.sh). `strip` stays off:
+# wasm-bindgen needs the target_features section and removes names itself.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = false
