@@ -30,8 +30,8 @@
 
 ## 5. Hosted verification (needs a GitHub remote)
 
-- [ ] 5.1 The user creates the GitHub repository, adds it as `origin` and pushes `main`, `develop`, the `v0.1.0` tag and `feature/ci`, then opens a pull request from `feature/ci` into `develop`; verify both jobs pass on it, the `mineswept-web` artifact downloads and plays when served locally, and the Linux library list is corrected here if the run shows one missing or unneeded
-- [ ] 5.2 Push a commit with an unformatted line to the pull request, then revert it; verify the `check` job fails at `fmt`, the earlier run is cancelled if it was still running, and the revert passes
+- [x] 5.1 The user creates the GitHub repository, adds it as `origin` and pushes `main`, `develop`, the `v0.1.0` tag and `feature/ci`, then opens a pull request from `feature/ci` into `develop`; verify both jobs pass on it, the `mineswept-web` artifact downloads and plays when served locally, and the Linux library list is corrected here if the run shows one missing or unneeded
+- [x] 5.2 Push a commit with an unformatted line to the pull request, then revert it; verify the `check` job fails at `fmt`, the earlier run is cancelled if it was still running, and the revert passes
 
 ## Workflow follow-up
 
