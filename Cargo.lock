@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "mineswept-app"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "bevy",
  "getrandom",
@@ -3609,7 +3609,7 @@ dependencies = [
 
 [[package]]
 name = "mineswept-core"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "proptest",
  "rand_chacha",
