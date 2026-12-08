@@ -1,0 +1,440 @@
+//! A single minesweeper board and its rules.
+
+use std::collections::VecDeque;
+
+use crate::view::BoardView;
+use crate::{Action, BoardConfig, ConfigError, GameEvent, GameRng, Pos, Rejection};
+
+/// Where a board is in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoardStatus {
+    /// No tile has been revealed yet, so no mines are placed.
+    NotStarted,
+    /// Mines are placed and the game is being played.
+    InProgress,
+    /// Every safe tile was revealed.
+    Won,
+    /// A mine was revealed.
+    Lost,
+}
+
+impl BoardStatus {
+    /// Whether the board is won or lost.
+    #[must_use]
+    pub const fn is_finished(self) -> bool {
+        matches!(self, Self::Won | Self::Lost)
+    }
+}
+
+/// The details of a finished board: every mine and every misplaced flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOver {
+    /// The mine that was revealed, if the board was lost.
+    pub hit: Option<Pos>,
+    /// Every mine on the board, in row-major order.
+    pub mines: Vec<Pos>,
+    /// Every flag on a safe tile, in row-major order.
+    pub wrong_flags: Vec<Pos>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cover {
+    Hidden,
+    Flagged,
+    Revealed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tile {
+    pub(crate) mine: bool,
+    pub(crate) cover: Cover,
+    pub(crate) adjacent: u8,
+}
+
+/// A minesweeper board.
+///
+/// All play goes through [`Board::apply`]; what the player may see goes
+/// through [`Board::view`]. Mines are placed by the first reveal, so the
+/// first revealed tile is always safe.
+///
+/// ```
+/// use mineswept_core::{Action, Board, BoardConfig, BoardStatus, GameEvent, Pos};
+///
+/// let mut board = Board::new(BoardConfig::new(9, 9, 10), 42).unwrap();
+/// let events = board.apply(Action::Reveal(Pos::new(4, 4))).unwrap();
+///
+/// // The first reveal is safe and, on a roomy board, opens a region.
+/// assert!(matches!(events[0], GameEvent::TileRevealed { value: 0, .. }));
+/// assert_eq!(board.status(), BoardStatus::InProgress);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Board {
+    config: BoardConfig,
+    seed: u64,
+    tiles: Vec<Tile>,
+    status: BoardStatus,
+    flags: u32,
+    revealed_safe: u32,
+    game_over: Option<GameOver>,
+}
+
+impl Board {
+    /// Creates a board with every tile hidden. Mines are placed later, by the
+    /// first reveal, using `seed`.
+    ///
+    /// ```
+    /// use mineswept_core::{Board, BoardConfig, BoardStatus};
+    ///
+    /// let board = Board::new(BoardConfig::new(9, 9, 10), 7).unwrap();
+    /// assert_eq!(board.status(), BoardStatus::NotStarted);
+    /// assert!(Board::new(BoardConfig::new(3, 3, 9), 7).is_err());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfigError`] when `config` is not a playable board; see
+    /// [`BoardConfig::validate`].
+    pub fn new(config: BoardConfig, seed: u64) -> Result<Self, ConfigError> {
+        config.validate()?;
+        let hidden = Tile {
+            mine: false,
+            cover: Cover::Hidden,
+            adjacent: 0,
+        };
+        Ok(Self {
+            config,
+            seed,
+            tiles: vec![hidden; to_usize(config.tile_count())],
+            status: BoardStatus::NotStarted,
+            flags: 0,
+            revealed_safe: 0,
+            game_over: None,
+        })
+    }
+
+    /// The configuration this board was created with.
+    #[must_use]
+    pub const fn config(&self) -> BoardConfig {
+        self.config
+    }
+
+    /// The seed mines are placed with.
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Where the board is in its lifecycle.
+    #[must_use]
+    pub const fn status(&self) -> BoardStatus {
+        self.status
+    }
+
+    /// What the player may see. Hidden mines stay hidden until the game ends.
+    ///
+    /// ```
+    /// use mineswept_core::{Action, Board, BoardConfig, Pos, TileView};
+    ///
+    /// let mut board = Board::new(BoardConfig::new(9, 9, 10), 42).unwrap();
+    /// board.apply(Action::ToggleFlag(Pos::new(0, 0))).unwrap();
+    ///
+    /// let view = board.view();
+    /// assert_eq!(view.tile(Pos::new(0, 0)), Some(TileView::Flagged));
+    /// assert_eq!(view.tile(Pos::new(1, 0)), Some(TileView::Hidden));
+    /// assert_eq!(view.flags_placed(), 1);
+    /// ```
+    #[must_use]
+    pub const fn view(&self) -> BoardView<'_> {
+        BoardView::new(self)
+    }
+
+    /// Plays one action. Returns the events it caused, in order, or the
+    /// reason it was refused.
+    ///
+    /// ```
+    /// use mineswept_core::{Action, Board, BoardConfig, GameEvent, Pos, Rejection};
+    ///
+    /// let mut board = Board::new(BoardConfig::new(9, 9, 10), 42).unwrap();
+    /// let corner = Pos::new(0, 0);
+    ///
+    /// let events = board.apply(Action::ToggleFlag(corner)).unwrap();
+    /// assert_eq!(events, vec![GameEvent::FlagChanged { pos: corner, flagged: true }]);
+    ///
+    /// // A flagged tile cannot be revealed, and a refusal changes nothing.
+    /// let before = board.clone();
+    /// assert_eq!(board.apply(Action::Reveal(corner)), Err(Rejection::Flagged(corner)));
+    /// assert_eq!(board, before);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Rejection`] when the action is not allowed. A refused
+    /// action leaves the board exactly as it was.
+    pub fn apply(&mut self, action: Action) -> Result<Vec<GameEvent>, Rejection> {
+        if self.status.is_finished() {
+            return Err(Rejection::GameOver);
+        }
+        match action {
+            Action::Reveal(pos) => self.reveal(pos),
+            Action::ToggleFlag(pos) => self.toggle_flag(pos),
+            Action::Chord(pos) => self.chord(pos),
+        }
+    }
+
+    pub(crate) fn tile_at(&self, pos: Pos) -> Option<Tile> {
+        self.index(pos).ok().map(|i| self.tiles[i])
+    }
+
+    pub(crate) const fn flags_placed(&self) -> u32 {
+        self.flags
+    }
+
+    pub(crate) const fn game_over(&self) -> Option<&GameOver> {
+        self.game_over.as_ref()
+    }
+
+    fn reveal(&mut self, pos: Pos) -> Result<Vec<GameEvent>, Rejection> {
+        let index = self.index(pos)?;
+        match self.tiles[index].cover {
+            Cover::Revealed => return Err(Rejection::AlreadyRevealed(pos)),
+            Cover::Flagged => return Err(Rejection::Flagged(pos)),
+            Cover::Hidden => {}
+        }
+        if self.status == BoardStatus::NotStarted {
+            self.place_mines(pos);
+            self.status = BoardStatus::InProgress;
+        }
+        let mut events = Vec::new();
+        self.uncover(pos, &mut events);
+        self.check_win(&mut events);
+        Ok(events)
+    }
+
+    fn toggle_flag(&mut self, pos: Pos) -> Result<Vec<GameEvent>, Rejection> {
+        let index = self.index(pos)?;
+        let tile = &mut self.tiles[index];
+        let flagged = match tile.cover {
+            Cover::Revealed => return Err(Rejection::AlreadyRevealed(pos)),
+            Cover::Hidden => {
+                tile.cover = Cover::Flagged;
+                self.flags += 1;
+                true
+            }
+            Cover::Flagged => {
+                tile.cover = Cover::Hidden;
+                self.flags -= 1;
+                false
+            }
+        };
+        Ok(vec![GameEvent::FlagChanged { pos, flagged }])
+    }
+
+    fn chord(&mut self, pos: Pos) -> Result<Vec<GameEvent>, Rejection> {
+        let index = self.index(pos)?;
+        let tile = self.tiles[index];
+        if tile.cover != Cover::Revealed {
+            return Err(Rejection::NotRevealed(pos));
+        }
+        let mut flags = 0_u8;
+        for neighbour in self.neighbours(pos) {
+            if self.tiles[self.index_unchecked(neighbour)].cover == Cover::Flagged {
+                flags += 1;
+            }
+        }
+        if flags != tile.adjacent {
+            return Err(Rejection::ChordMismatch {
+                pos,
+                number: tile.adjacent,
+                flags,
+            });
+        }
+        let mut events = Vec::new();
+        let neighbours: Vec<Pos> = self.neighbours(pos).collect();
+        for neighbour in neighbours {
+            if self.status.is_finished() {
+                break;
+            }
+            // An earlier neighbour's flood fill may already have uncovered it.
+            if self.tiles[self.index_unchecked(neighbour)].cover == Cover::Hidden {
+                self.uncover(neighbour, &mut events);
+            }
+        }
+        self.check_win(&mut events);
+        Ok(events)
+    }
+
+    /// Uncovers a hidden tile: a mine loses the game, a safe tile is revealed
+    /// and, if it shows 0, flood-fills breadth-first.
+    fn uncover(&mut self, start: Pos, events: &mut Vec<GameEvent>) {
+        let start_index = self.index_unchecked(start);
+        if self.tiles[start_index].mine {
+            self.tiles[start_index].cover = Cover::Revealed;
+            self.lose(start, events);
+            return;
+        }
+        let mut queue = VecDeque::new();
+        self.reveal_safe(start, events);
+        queue.push_back(start);
+        while let Some(pos) = queue.pop_front() {
+            if self.tiles[self.index_unchecked(pos)].adjacent != 0 {
+                continue;
+            }
+            let neighbours: Vec<Pos> = self.neighbours(pos).collect();
+            for neighbour in neighbours {
+                if self.tiles[self.index_unchecked(neighbour)].cover == Cover::Hidden {
+                    self.reveal_safe(neighbour, events);
+                    queue.push_back(neighbour);
+                }
+            }
+        }
+    }
+
+    fn reveal_safe(&mut self, pos: Pos, events: &mut Vec<GameEvent>) {
+        let index = self.index_unchecked(pos);
+        let tile = &mut self.tiles[index];
+        debug_assert!(!tile.mine, "reveal_safe called on a mine");
+        tile.cover = Cover::Revealed;
+        self.revealed_safe += 1;
+        events.push(GameEvent::TileRevealed {
+            pos,
+            value: tile.adjacent,
+        });
+    }
+
+    fn lose(&mut self, hit: Pos, events: &mut Vec<GameEvent>) {
+        self.status = BoardStatus::Lost;
+        let details = self.finish(Some(hit));
+        events.push(GameEvent::MineHit { pos: hit });
+        events.push(GameEvent::GameLost {
+            mines: details.mines.clone(),
+            wrong_flags: details.wrong_flags.clone(),
+        });
+        self.game_over = Some(details);
+    }
+
+    fn check_win(&mut self, events: &mut Vec<GameEvent>) {
+        if self.status == BoardStatus::InProgress
+            && self.revealed_safe == self.config.tile_count() - self.config.mines
+        {
+            self.status = BoardStatus::Won;
+            self.game_over = Some(self.finish(None));
+            events.push(GameEvent::GameWon);
+        }
+    }
+
+    fn finish(&self, hit: Option<Pos>) -> GameOver {
+        let mut mines = Vec::new();
+        let mut wrong_flags = Vec::new();
+        for (index, tile) in self.tiles.iter().enumerate() {
+            let pos = self.pos_of(index);
+            if tile.mine {
+                mines.push(pos);
+            } else if tile.cover == Cover::Flagged {
+                wrong_flags.push(pos);
+            }
+        }
+        GameOver {
+            hit,
+            mines,
+            wrong_flags,
+        }
+    }
+
+    /// Places mines for a first reveal at `first`: never on `first`, and not
+    /// on its neighbours either while enough other tiles remain.
+    fn place_mines(&mut self, first: Pos) {
+        let mut excluded: Vec<usize> = self
+            .neighbours(first)
+            .map(|pos| self.index_unchecked(pos))
+            .collect();
+        excluded.push(self.index_unchecked(first));
+        let mine_count = to_usize(self.config.mines);
+        if mine_count > self.tiles.len() - excluded.len() {
+            excluded = vec![self.index_unchecked(first)];
+        }
+        let mut candidates: Vec<usize> = (0..self.tiles.len())
+            .filter(|index| !excluded.contains(index))
+            .collect();
+        let mut rng = GameRng::new(self.seed);
+        rng.partial_shuffle(&mut candidates, mine_count);
+        for &index in &candidates[..mine_count] {
+            self.tiles[index].mine = true;
+        }
+        self.compute_adjacency();
+    }
+
+    fn compute_adjacency(&mut self) {
+        for index in 0..self.tiles.len() {
+            let pos = self.pos_of(index);
+            let mut count = 0_u8;
+            for neighbour in self.neighbours(pos) {
+                if self.tiles[self.index_unchecked(neighbour)].mine {
+                    count += 1;
+                }
+            }
+            self.tiles[index].adjacent = count;
+        }
+    }
+
+    /// In-bounds neighbours of `pos`, in row-major order.
+    fn neighbours(&self, pos: Pos) -> impl Iterator<Item = Pos> + use<> {
+        let (width, height) = (i32::from(self.config.width), i32::from(self.config.height));
+        let (x, y) = (i32::from(pos.x), i32::from(pos.y));
+        (-1..=1)
+            .flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+            .filter(move |&(nx, ny)| {
+                (nx, ny) != (x, y) && (0..width).contains(&nx) && (0..height).contains(&ny)
+            })
+            .map(|(nx, ny)| {
+                Pos::new(
+                    u16::try_from(nx).expect("checked in bounds"),
+                    u16::try_from(ny).expect("checked in bounds"),
+                )
+            })
+    }
+
+    fn index(&self, pos: Pos) -> Result<usize, Rejection> {
+        if pos.x < self.config.width && pos.y < self.config.height {
+            Ok(self.index_unchecked(pos))
+        } else {
+            Err(Rejection::OutOfBounds(pos))
+        }
+    }
+
+    fn index_unchecked(&self, pos: Pos) -> usize {
+        usize::from(pos.y) * usize::from(self.config.width) + usize::from(pos.x)
+    }
+
+    fn pos_of(&self, index: usize) -> Pos {
+        let width = usize::from(self.config.width);
+        Pos::new(
+            u16::try_from(index % width).expect("column fits in u16"),
+            u16::try_from(index / width).expect("row fits in u16"),
+        )
+    }
+
+    /// Test-only: a started board with mines exactly at `mines`.
+    #[cfg(test)]
+    pub(crate) fn from_layout(width: u16, height: u16, mines: &[Pos]) -> Self {
+        let mine_count = u32::try_from(mines.len()).expect("mine count fits in u32");
+        let mut board = Self::new(BoardConfig::new(width, height, mine_count), 0)
+            .expect("test layout is a valid configuration");
+        for &pos in mines {
+            let index = board.index(pos).expect("test mine is in bounds");
+            board.tiles[index].mine = true;
+        }
+        board.compute_adjacency();
+        board.status = BoardStatus::InProgress;
+        board
+    }
+
+    /// Test-only: whether `pos` holds a mine.
+    #[cfg(test)]
+    pub(crate) fn is_mine(&self, pos: Pos) -> bool {
+        self.tiles[self.index_unchecked(pos)].mine
+    }
+}
+
+fn to_usize(value: u32) -> usize {
+    usize::try_from(value).expect("u32 fits in usize on supported platforms")
+}
