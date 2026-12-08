@@ -149,4 +149,3 @@ mod tests {
         assert!(index.get(Pos::new(0, 2)).is_none());
     }
 }
-const  UNFORMATTED:u8=1;
