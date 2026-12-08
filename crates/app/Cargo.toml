@@ -1,0 +1,25 @@
+[package]
+name = "mineswept-app"
+description = "Mineswept: the game, rendered with Bevy."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mineswept-core = { path = "../core" }
+# 2D board and UI only: leaves out 3D, PBR, glTF and audio.
+bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui"] }
+getrandom = "0.4"
+
+# Browsers have no OS randomness; getrandom reaches it through JS instead.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[features]
+# Developer tools: scripted runs, diagnostics, rendering overrides.
+dev = []
+# Faster incremental native builds; never for release or web builds.
+dynamic_linking = ["bevy/dynamic_linking"]

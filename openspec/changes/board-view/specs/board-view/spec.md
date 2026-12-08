@@ -1,0 +1,143 @@
+# Spec Delta
+
+## Purpose
+
+Lets a person play a board on screen: what each tile looks like, how clicks become board actions, how the results are animated, and how a game ends and restarts.
+
+## ADDED Requirements
+
+### Requirement: Starting board
+On launch the game SHALL show a 9x9 board with 10 mines, created with a new random seed, with every tile hidden.
+
+#### Scenario: Launch
+- **WHEN** the game starts
+- **THEN** 81 hidden tiles are shown and the board accepts actions
+
+#### Scenario: Fresh seed each launch
+- **WHEN** the game is started twice
+- **THEN** the two boards use different seeds
+
+### Requirement: Tile appearance
+Each tile SHALL be drawn according to what the player may know. A hidden tile, a flagged tile and a revealed tile MUST look distinct. A revealed tile SHALL show its number, with a distinct colour per number, and SHALL show no number when it is 0.
+
+#### Scenario: Revealed number
+- **WHEN** a tile showing 3 is revealed
+- **THEN** it is drawn as revealed with the digit 3 in the colour used for 3
+
+#### Scenario: Revealed zero
+- **WHEN** a tile showing 0 is revealed
+- **THEN** it is drawn as revealed with no digit
+
+#### Scenario: Flag
+- **WHEN** a hidden tile is flagged
+- **THEN** it is drawn with a flag marker, distinct from hidden and revealed tiles
+
+### Requirement: Hidden mines stay hidden
+While a board is in progress, the screen MUST NOT reveal which hidden tiles hold mines.
+
+#### Scenario: During play
+- **WHEN** a board is in progress
+- **THEN** every hidden tile is drawn identically, whether or not it holds a mine
+
+### Requirement: Hover highlight
+A hidden, unflagged tile SHALL be highlighted while the pointer is over it, and return to normal when the pointer leaves.
+
+#### Scenario: Pointer over a hidden tile
+- **WHEN** the pointer moves onto a hidden tile and then off it
+- **THEN** the tile is highlighted while the pointer is over it and drawn normally afterwards
+
+#### Scenario: Pointer over a revealed tile
+- **WHEN** the pointer moves onto a revealed tile
+- **THEN** the tile's appearance does not change
+
+### Requirement: Pointer input
+Clicking a tile SHALL send one action to the board. A left click reveals a hidden tile and chords a revealed tile. A right click toggles a flag. A middle click chords.
+
+#### Scenario: Left click on a hidden tile
+- **WHEN** the player left-clicks a hidden tile
+- **THEN** a reveal of that tile is sent to the board
+
+#### Scenario: Left click on a revealed number
+- **WHEN** the player left-clicks a revealed tile
+- **THEN** a chord on that tile is sent to the board
+
+#### Scenario: Right click
+- **WHEN** the player right-clicks a tile
+- **THEN** a flag toggle on that tile is sent to the board
+
+#### Scenario: Middle click
+- **WHEN** the player middle-clicks a tile
+- **THEN** a chord on that tile is sent to the board
+
+#### Scenario: Refused action
+- **WHEN** the board refuses an action, such as revealing a flagged tile
+- **THEN** nothing on screen changes
+
+### Requirement: Event playback order
+The screen SHALL change only by playing back the board's events, one at a time, in the order the board reported them.
+
+#### Scenario: Flood fill ripples outward
+- **WHEN** a reveal opens a region of tiles
+- **THEN** tiles appear in the board's reveal order, starting with the clicked tile and moving outward
+
+### Requirement: Event playback timing
+When no playback is in progress, the first change caused by an action SHALL appear on the next rendered frame. The remaining events of the action SHALL be paced to finish within about 350 ms, with at most 30 ms between consecutive changes.
+
+#### Scenario: Single change is immediate
+- **WHEN** the player flags a tile
+- **THEN** the flag appears on the next rendered frame
+
+#### Scenario: Large region is paced
+- **WHEN** a reveal uncovers 50 tiles
+- **THEN** the first tile appears on the next frame and the last within about 350 ms
+
+### Requirement: Input during playback
+Actions made while earlier events are still playing SHALL be applied to the board immediately, and their events SHALL play after the ones already queued.
+
+#### Scenario: Flag during a flood fill
+- **WHEN** the player flags a hidden tile while a flood fill is still playing
+- **THEN** the flag appears after the flood fill's remaining tiles
+
+### Requirement: End of game
+When the final event of a finished board has played, the game SHALL show the result: a win banner, or a loss banner with every mine and wrong flag marked. No further board actions SHALL be accepted until a new board starts.
+
+#### Scenario: Loss
+- **WHEN** the player reveals a mine and the resulting events finish playing
+- **THEN** the hit mine is drawn as detonated, other unflagged mines are marked, wrong flags are marked, correct flags stay, and a loss banner offering a restart is shown
+
+#### Scenario: Win
+- **WHEN** the player reveals the last safe tile and its events finish playing
+- **THEN** a win banner offering a new board is shown
+
+#### Scenario: Clicks after the end
+- **WHEN** the player clicks a tile after the banner appears
+- **THEN** the board does not change
+
+### Requirement: Restart
+Pressing R SHALL replace the board with a new one using a new random seed, at any time. Any queued playback and any banner SHALL be discarded.
+
+#### Scenario: Restart after a loss
+- **WHEN** the player presses R while the loss banner is shown
+- **THEN** a new board with all tiles hidden is shown, the banner is gone, and the board accepts actions
+
+#### Scenario: Restart mid-game
+- **WHEN** the player presses R during a game
+- **THEN** a new board with all tiles hidden is shown and no events from the old board play
+
+### Requirement: HUD
+The game SHALL show the board's mine count, the number of flags placed and the board's seed, kept up to date as the game is played.
+
+#### Scenario: Flag count
+- **WHEN** the player places two flags and then removes one
+- **THEN** the flag count shows 2 and then 1
+
+#### Scenario: Seed shown
+- **WHEN** a new board starts
+- **THEN** its seed is shown
+
+### Requirement: Web build
+The game SHALL also run in a web browser, with the same behaviour as the desktop build, including random seeds.
+
+#### Scenario: Play in a browser
+- **WHEN** the web build is opened in a browser
+- **THEN** a board is shown and responds to clicks and the restart key as on desktop
