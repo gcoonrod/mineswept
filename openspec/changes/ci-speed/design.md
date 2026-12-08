@@ -89,6 +89,10 @@ codegen-units = 16
 
 - **Which runs save:** `save-if` becomes push or `workflow_dispatch`. Manual runs can then warm the cache, for example on a feature branch while measuring. Pull request runs still only restore.
 - **Where PR runs restore from:** the cache saved by `develop`, through rust-cache's restore keys.
+- **The web job's key is `web-preview`:**
+  - The first hosted run restored `develop`'s `web` cache as an exact match. It held only artifacts from the `web` profile.
+  - rust-cache never overwrites an existing entry, and its key ignores profile changes in `Cargo.toml`, so the `web-preview` artifacts were never saved.
+  - Naming the key after the profile fixes this. A future profile change renames the key the same way.
 
 ## Risks / Trade-offs
 
