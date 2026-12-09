@@ -39,7 +39,7 @@
 ## 4. Docs and hosted verification
 
 - [x] 4.1 Update the README: H in the Playing section with the hint order and colours, and `key:h` in the script steps; verify the commands shown run as documented
-- [ ] 4.2 Push `feature/hints` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes; ask the user to try H in the web build
+- [x] 4.2 Push `feature/hints` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes; ask the user to try H in the web build (PR #7: fmt, clippy 30s; test 59s; web build 44s. The user checked H in the web build: frames, colours and HUD text are right.)
 
 ## Workflow follow-up
 
