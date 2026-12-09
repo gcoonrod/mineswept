@@ -42,9 +42,9 @@ cat > "$out/index.html" <<'HTML'
   <meta charset="utf-8">
   <title>Mineswept</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #171a21; }
-    body { display: flex; align-items: center; justify-content: center; }
-    canvas { outline: none; }
+    /* The canvas fills the page; the game fits the board inside it. */
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #171a21; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; }
   </style>
 </head>
 <body>

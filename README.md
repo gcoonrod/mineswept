@@ -46,7 +46,10 @@ about two minutes; incremental builds take about a second. On Linux and macOS,
 cargo run -p mineswept-app            # add --release for a faster game
 ```
 
-A 9x9 board with 10 mines and a random seed.
+A 9x9 board with 10 mines and a random seed, in a 1280x800 window. Boards
+are shown at full size when they fit; when the window is too small, the view
+zooms out just enough to show the whole board below the HUD. The web build
+fills the browser page in the same way.
 
 | Input | Action |
 |---|---|

@@ -16,6 +16,7 @@
 )]
 
 mod anim;
+mod camera;
 mod config;
 #[cfg(feature = "dev")]
 mod dev;
@@ -83,7 +84,9 @@ fn main() -> AppExit {
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Mineswept".into(),
-            resolution: (460, 540).into(),
+            resolution: (1280, 800).into(),
+            // On the web, the canvas fills the page and follows its size.
+            fit_canvas_to_parent: true,
             present_mode: settings.present_mode,
             ..default()
         }),
@@ -107,6 +110,7 @@ fn main() -> AppExit {
     .add_message::<NewGame>()
     .add_plugins((
         view::plugin,
+        camera::plugin,
         anim::plugin,
         input::plugin,
         hud::plugin,
