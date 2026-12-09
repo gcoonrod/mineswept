@@ -19,6 +19,7 @@ mod anim;
 mod config;
 #[cfg(feature = "dev")]
 mod dev;
+mod hint;
 mod hud;
 mod input;
 mod view;
@@ -104,7 +105,13 @@ fn main() -> AppExit {
     .init_resource::<ClickLatency>()
     .add_message::<PlayerAction>()
     .add_message::<NewGame>()
-    .add_plugins((view::plugin, anim::plugin, input::plugin, hud::plugin))
+    .add_plugins((
+        view::plugin,
+        anim::plugin,
+        input::plugin,
+        hud::plugin,
+        hint::plugin,
+    ))
     .add_systems(
         Startup,
         |settings: Res<Settings>, mut new_game: MessageWriter<NewGame>| {

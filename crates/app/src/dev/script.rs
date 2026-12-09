@@ -6,7 +6,7 @@
 //! - `rX,Y` / `fX,Y` / `cX,Y`: send a reveal / flag toggle / chord directly
 //! - `LX,Y` / `RX,Y` / `MX,Y`: click tile (X,Y) with the left / right / middle
 //!   button, through the same pointer handling a player uses
-//! - `key:r`: press the restart key
+//! - `key:r` / `key:h`: press the restart / hint key
 //! - `dump`: log the tiles as drawn, as a text grid: `#` hidden, `F` flagged,
 //!   `.` empty, digits, `*` mine, `X` wrong flag
 //! - `hud`: log the HUD and banner text
@@ -31,6 +31,9 @@ use crate::config::Settings;
 use crate::view::{Shown, Tile, TileIndex};
 use crate::{AppState, PlayerAction};
 
+/// Keys a script can press; released again on the next frame.
+const SCRIPT_KEYS: [KeyCode; 2] = [KeyCode::KeyR, KeyCode::KeyH];
+
 /// Seconds to let the view settle between operations.
 const SETTLE_SECONDS: f32 = 0.2;
 /// Seconds to wait before the first step, while render pipelines compile.
@@ -44,7 +47,7 @@ enum Op {
     PointerMove(Pos),
     PointerPress(PointerButton),
     PointerRelease(PointerButton),
-    Restart,
+    PressKey(KeyCode),
     Shot(PathBuf),
     AwaitFile(PathBuf),
     Dump,
@@ -70,7 +73,12 @@ pub fn plugin(app: &mut App) {
                 wait: WARMUP_SECONDS,
                 pointer: Vec2::ZERO,
             })
-            .add_systems(Update, run_script.before(crate::input::restart_on_key));
+            .add_systems(
+                Update,
+                run_script
+                    .before(crate::input::restart_on_key)
+                    .before(crate::hint::hint_on_key),
+            );
         }
         Err(problem) => {
             error!("MINESWEPT_SCRIPT: {problem}");
@@ -101,7 +109,8 @@ fn parse_step(token: &str) -> Option<Vec<Op>> {
         return Some(vec![Op::Shot(path.clone()), Op::AwaitFile(path)]);
     }
     match token {
-        "key:r" => return Some(vec![Op::Restart]),
+        "key:r" => return Some(vec![Op::PressKey(KeyCode::KeyR)]),
+        "key:h" => return Some(vec![Op::PressKey(KeyCode::KeyH)]),
         "dump" => return Some(vec![Op::Dump]),
         "state" => return Some(vec![Op::LogState]),
         "hud" => return Some(vec![Op::LogHud]),
@@ -161,7 +170,9 @@ fn run_script(
         state,
         ui_texts,
     } = inspect;
-    keys.release(KeyCode::KeyR);
+    for key in SCRIPT_KEYS {
+        keys.release(key);
+    }
     if script.wait > 0.0 {
         script.wait -= time.delta_secs();
         return;
@@ -216,7 +227,7 @@ fn run_script(
         }
         Op::PointerPress(button) => send(script.pointer, PointerAction::Press(button)),
         Op::PointerRelease(button) => send(script.pointer, PointerAction::Release(button)),
-        Op::Restart => keys.press(KeyCode::KeyR),
+        Op::PressKey(key) => keys.press(key),
         Op::Shot(path) => {
             let _ = std::fs::remove_file(&path);
             commands
@@ -293,8 +304,14 @@ mod tests {
     #[test]
     fn keys_and_inspection() {
         assert_eq!(
-            parse_script("key:r dump hud state"),
-            Ok(vec![Op::Restart, Op::Dump, Op::LogHud, Op::LogState])
+            parse_script("key:r key:h dump hud state"),
+            Ok(vec![
+                Op::PressKey(KeyCode::KeyR),
+                Op::PressKey(KeyCode::KeyH),
+                Op::Dump,
+                Op::LogHud,
+                Op::LogState
+            ])
         );
     }
 

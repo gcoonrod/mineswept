@@ -6,7 +6,7 @@ use mineswept_core::{Board, Pos};
 /// Side length of a tile, in logical pixels.
 pub const TILE_SIZE: f32 = 40.0;
 /// Space between tiles.
-const GAP: f32 = 3.0;
+pub const GAP: f32 = 3.0;
 /// Shifts the board down to leave room for the HUD.
 const BOARD_OFFSET_Y: f32 = -20.0;
 
