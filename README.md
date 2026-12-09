@@ -22,13 +22,14 @@ rust-toolchain.toml pinned toolchain (Rust 1.100.1), with the wasm target
 crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
+  sim/              mineswept-sim: headless play by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
   ci.sh             every check CI runs
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
-engine (`core` now; `run` and `meta` later). Only the frontend crate (`app`)
+engine (`core` and `sim` now; `run` and `meta` later). Only the frontend crate (`app`)
 depends on Bevy. Frontends drive the rules with actions and render the events
 they return.
 
@@ -86,6 +87,73 @@ MINESWEPT_SEED=42 MINESWEPT_SCRIPT="L4,4 dump R0,0 hud state" cargo dev
 
 Scripted runs need a GPU and a window. Over Screen Sharing, vsync follows the
 screen-sharing frame rate (about 30 fps); use `MINESWEPT_PRESENT=novsync` there.
+
+## Simulation
+
+`mineswept-sim` plays boards without a window. Agents see only what a player
+sees and choose one action at a time; every game is reproducible from its board
+size, seed and agent.
+
+```
+cargo run --release -p mineswept-sim -- run --games 10000
+cargo run --release -p mineswept-sim -- run --agent random --board 16,16,40 --seed 7
+cargo run --release -p mineswept-sim -- play --seed 13804888775535289832 --out lost.replay
+cargo run --release -p mineswept-sim -- replay lost.replay
+```
+
+| Command | Does |
+|---|---|
+| `run [--agent A] [--board W,H,M] [--games N] [--seed S]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
+| `play [--agent A] [--board W,H,M] --seed S [--out FILE]` | plays the game with seed S and writes its replay to FILE, or to stdout |
+| `replay FILE` | plays a replay again and checks it ends as recorded |
+
+Boards are `W,H,M` as for `MINESWEPT_BOARD`, default `9,9,10`. Invalid arguments
+exit with status 2 and a usage summary; a replay that doesn't match, or can't be
+read, exits with status 1.
+
+**Agents:**
+- `rules` (default): plays whatever a single number proves (all its hidden
+  neighbours are mines, or all are safe), and guesses at random only when
+  nothing is proven. A baseline for the solver to beat.
+- `random`: reveals a random covered tile every turn. The floor.
+
+Each action is marked deduced or guessed; a board's first reveal is always safe,
+so it never counts as a guess. A game that plays a refused action, or reaches
+four actions per tile, ends as abandoned.
+
+`run` reports wins, losses and abandoned games, the win rate with a 95% Wilson
+confidence interval, actions and guesses per game, the share of safe tiles
+uncovered when a game was lost, and the seeds of the first five losses (pass one
+to `play --seed` to look at it):
+
+```
+agent rules, board 9,9,10, 10000 games, base seed 0
+won          8029  80.3%  (95% CI 79.5% to 81.1%)
+lost         1971
+abandoned       0
+actions per game      25.3
+guesses per game       0.8
+uncovered at loss    70.0%
+first losses (game seeds): 13804888775535289832, 4211859015901796865, ...
+```
+
+**Replays** are plain text, one line per item:
+
+```
+mineswept-replay 1
+board 9,9,10
+seed 13804888775535289832
+agent rules
+reveal 1,8
+flag 8,0
+...
+result lost
+```
+
+The version line comes first, then `board`, `seed` and `agent`, then one action
+per line (`reveal X,Y`, `flag X,Y` toggles a flag, `chord X,Y`), then `result`
+(`won`, `lost` or `abandoned`). Blank lines and `#` comments are ignored, so a
+replay can be annotated by hand. Errors name the line at fault.
 
 ## Web build
 

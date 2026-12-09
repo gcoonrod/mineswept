@@ -1,0 +1,12 @@
+[package]
+name = "mineswept-sim"
+description = "Headless Mineswept: agents play seeded boards for statistics and replays."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mineswept-core = { path = "../core" }
