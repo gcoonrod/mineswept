@@ -40,7 +40,7 @@ In a developer build, `MINESWEPT_SCRIPT` SHALL hold space-separated steps, run i
 - **THEN** the game exits with an error that names `jump`
 
 ### Requirement: Script steps
-Scripts SHALL support these steps. `rX,Y`, `fX,Y` and `cX,Y` send a reveal, flag toggle or chord directly. `LX,Y`, `RX,Y` and `MX,Y` click a tile with the left, right or middle button through the same pointer handling a player uses. `key:r` presses the restart key.
+Scripts SHALL support these steps. `rX,Y`, `fX,Y` and `cX,Y` send a reveal, flag toggle or chord directly. `LX,Y`, `RX,Y` and `MX,Y` click a tile with the left, right or middle button through the same pointer handling a player uses. `key:r` presses the restart key, and `key:h` presses the hint key.
 
 #### Scenario: Synthetic click uses player input handling
 - **WHEN** a script runs `L4,4` on a new board
@@ -49,6 +49,10 @@ Scripts SHALL support these steps. `rX,Y`, `fX,Y` and `cX,Y` send a reveal, flag
 #### Scenario: Restart key
 - **WHEN** a script runs `key:r` after a loss
 - **THEN** a new board starts
+
+#### Scenario: Hint key
+- **WHEN** a script runs `key:h` on a board in progress and then `hud`
+- **THEN** the logged HUD text shows the hint
 
 ### Requirement: Inspection steps
 Scripts SHALL support inspection steps. `dump` logs the tiles as drawn, as a text grid. `hud` logs the HUD and banner text. `state` logs whether the game is playing or over. `shot:PATH` saves a screenshot to PATH and waits until it is written.
