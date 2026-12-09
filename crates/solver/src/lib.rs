@@ -6,6 +6,9 @@
 //! layout consistent with the view. [`Analysis::recommend`] turns that into
 //! the next move.
 //!
+//! [`find_no_guess`] uses the solver to find no-guess boards: seeds whose
+//! board can be won from the first reveal without a single guess.
+//!
 //! Flags are not trusted: a flagged tile is analysed like any other covered
 //! tile, because a player's flag may be wrong.
 //!
@@ -17,6 +20,7 @@
 
 mod combine;
 mod constraints;
+mod generate;
 mod recommend;
 mod search;
 
@@ -30,6 +34,10 @@ use mineswept_core::{BoardStatus, BoardView, Pos};
 use crate::constraints::{Problem, Snapshot};
 use crate::search::Outcome;
 
+pub use generate::{
+    GenerateError, MAX_ATTEMPTS, NO_GUESS_SALT, NoGuess, SwapError, find_no_guess, is_no_guess,
+    no_guess_board,
+};
 pub use recommend::Recommendation;
 
 /// The number of search steps one analysis may take before it gives up on

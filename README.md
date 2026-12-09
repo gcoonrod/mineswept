@@ -65,6 +65,7 @@ variables.
 | `MINESWEPT_BOARD=W,H,M` | Every board is W by H with M mines; invalid values warn and use 9,9,10 |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
+| `MINESWEPT_NO_GUESS=1` | Every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed |
 | `MINESWEPT_DIAG=1` | Logs fps and frame time, focus changes, click-to-screen latency |
 | `MINESWEPT_SCRIPT="..."` | Runs the steps below, then exits (exit code 1 on a bad step) |
 
@@ -99,15 +100,20 @@ size, seed and agent.
 cargo run --release -p mineswept-sim -- run --games 10000
 cargo run --release -p mineswept-sim -- run --agent solver --board 30,16,99
 cargo run --release -p mineswept-sim -- run --agent random --board 16,16,40 --seed 7
+cargo run --release -p mineswept-sim -- run --agent solver --board 30,16,99 --no-guess
 cargo run --release -p mineswept-sim -- play --seed 13804888775535289832 --out lost.replay
 cargo run --release -p mineswept-sim -- replay lost.replay
 ```
 
 | Command | Does |
 |---|---|
-| `run [--agent A] [--board W,H,M] [--games N] [--seed S]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
-| `play [--agent A] [--board W,H,M] --seed S [--out FILE]` | plays the game with seed S and writes its replay to FILE, or to stdout |
+| `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
+| `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
+
+`--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
+from the game's seed, and the report adds how many were found and the attempts
+per board.
 
 Boards are `W,H,M` as for `MINESWEPT_BOARD`, default `9,9,10`. Invalid arguments
 exit with status 2 and a usage summary; a replay that doesn't match, or can't be
@@ -167,7 +173,30 @@ result lost
 The version line comes first, then `board`, `seed` and `agent`, then one action
 per line (`reveal X,Y`, `flag X,Y` toggles a flag, `chord X,Y`), then `result`
 (`won`, `lost` or `abandoned`). Blank lines and `#` comments are ignored, so a
-replay can be annotated by hand. Errors name the line at fault.
+replay can be annotated by hand. Errors name the line at fault. A replay of a
+no-guess game records the board's actual seed, with a comment naming the base
+seed it was found from.
+
+### No-guess boards
+
+A board is no-guess when, from its first reveal, it can be won by uncovering
+only tiles the solver proves safe. Where mines go depends on the seed and the
+first tile revealed, so the generator (`mineswept_solver::find_no_guess`) takes
+a base seed and a first tile, and tries seeds in a fixed order: the base seed
+itself, then a sequence drawn from it, up to 1,000. The result is an ordinary
+seed, so a no-guess board plays and replays like any other.
+
+Measured in a release build, from 1,000 base seeds with a central first reveal:
+
+| Board | Attempts, mean / largest | Time per board, mean / largest |
+|---|---|---|
+| 9,9,10 | 1.10 / 4 | 0.05 ms / 0.2 ms |
+| 16,16,40 | 1.44 / 6 | 0.37 ms / 1.6 ms |
+| 30,16,99 | 6.44 / 40 | 7.68 ms / 53.0 ms |
+
+The `solver` agent wins every no-guess board, without a guess. In the game,
+`MINESWEPT_NO_GUESS=1` swaps each board at the player's first reveal, keeping
+any flags already placed; player builds don't include the solver.
 
 ## Web build
 

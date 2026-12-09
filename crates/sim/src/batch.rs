@@ -6,7 +6,7 @@ use mineswept_core::{BoardConfig, ConfigError, GameRng};
 
 use crate::agents::AgentKind;
 use crate::board_spec;
-use crate::game::{Outcome, play};
+use crate::game::{Boards, Outcome, play_boards};
 
 /// How many losing seeds a [`BatchReport`] keeps for replaying.
 pub const KEPT_LOSSES: usize = 5;
@@ -38,10 +38,29 @@ pub struct BatchReport {
     /// The sum, over lost games, of the share of safe tiles uncovered.
     pub uncovered_at_loss: f64,
     /// The seeds of the first [`KEPT_LOSSES`] lost games, in play order.
+    /// For no-guess boards these are the games' seeds, which `play
+    /// --no-guess --seed` takes.
     pub first_losses: Vec<u64>,
+    /// Which boards were played.
+    pub boards: Boards,
+    /// No-guess boards found.
+    pub no_guess_found: u32,
+    /// Games for which no no-guess board was found.
+    pub no_guess_missing: u32,
+    /// Seeds tried for no-guess boards, over all games.
+    pub no_guess_attempts: u64,
 }
 
 impl BatchReport {
+    /// Seeds tried per no-guess board, over every game that asked for one.
+    #[must_use]
+    pub fn mean_no_guess_attempts(&self) -> f64 {
+        let boards = self.no_guess_found + self.no_guess_missing;
+        #[allow(clippy::cast_precision_loss)]
+        let attempts = self.no_guess_attempts as f64;
+        attempts / f64::from(boards.max(1))
+    }
+
     /// The share of games won, from 0 to 1.
     #[must_use]
     pub fn win_rate(&self) -> f64 {
@@ -108,6 +127,7 @@ pub fn run_batch(
     config: BoardConfig,
     games: u32,
     base_seed: u64,
+    boards: Boards,
 ) -> Result<BatchReport, ConfigError> {
     config.validate()?;
     let mut seeds = GameRng::new(base_seed);
@@ -123,10 +143,22 @@ pub fn run_batch(
         guesses: 0,
         uncovered_at_loss: 0.0,
         first_losses: Vec::new(),
+        boards,
+        no_guess_found: 0,
+        no_guess_missing: 0,
+        no_guess_attempts: 0,
     };
     for _ in 0..games {
         let seed = seeds.next_u64();
-        let record = play(config, seed, kind.build(seed).as_mut())?;
+        let record = play_boards(config, seed, kind.build(seed).as_mut(), boards)?;
+        if let Some(no_guess) = record.no_guess {
+            if no_guess.found {
+                report.no_guess_found += 1;
+            } else {
+                report.no_guess_missing += 1;
+            }
+            report.no_guess_attempts += u64::from(no_guess.attempts);
+        }
         report.actions += u64::try_from(record.moves.len()).unwrap_or(u64::MAX);
         report.guesses += u64::try_from(record.guesses()).unwrap_or(u64::MAX);
         match record.outcome {
@@ -175,6 +207,15 @@ impl fmt::Display for BatchReport {
             Some(share) => writeln!(f, "uncovered at loss  {:>7}", percent(share))?,
             None => writeln!(f, "uncovered at loss        -")?,
         }
+        if self.boards == Boards::NoGuess {
+            writeln!(
+                f,
+                "no-guess boards    {} found, {} not found, {:.1} attempts per board",
+                self.no_guess_found,
+                self.no_guess_missing,
+                self.mean_no_guess_attempts()
+            )?;
+        }
         if !self.first_losses.is_empty() {
             let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
             writeln!(f, "first losses (game seeds): {}", seeds.join(", "))?;
@@ -195,7 +236,7 @@ mod tests {
 
     #[test]
     fn counts_add_up() {
-        let report = run_batch(AgentKind::Rules, SMALL, 300, 7).unwrap();
+        let report = run_batch(AgentKind::Rules, SMALL, 300, 7, Boards::Ordinary).unwrap();
         assert_eq!(report.games, 300);
         assert_eq!(report.won + report.lost + report.abandoned, 300);
         assert_eq!(report.abandoned, 0);
@@ -210,11 +251,14 @@ mod tests {
 
     #[test]
     fn same_batch_twice() {
-        let first = run_batch(AgentKind::Random, SMALL, 200, 3).unwrap();
-        let second = run_batch(AgentKind::Random, SMALL, 200, 3).unwrap();
+        let first = run_batch(AgentKind::Random, SMALL, 200, 3, Boards::Ordinary).unwrap();
+        let second = run_batch(AgentKind::Random, SMALL, 200, 3, Boards::Ordinary).unwrap();
         assert_eq!(first, second);
         assert_eq!(first.to_string(), second.to_string());
-        assert_ne!(first, run_batch(AgentKind::Random, SMALL, 200, 4).unwrap());
+        assert_ne!(
+            first,
+            run_batch(AgentKind::Random, SMALL, 200, 4, Boards::Ordinary).unwrap()
+        );
     }
 
     /// Known values: 81 of 100 gives 72.2% to 87.5%; 0 of 10 gives 0 to
@@ -233,8 +277,8 @@ mod tests {
     /// Rules agent beats random over the same 1,000 boards.
     #[test]
     fn rules_agent_beats_random() {
-        let random = run_batch(AgentKind::Random, SMALL, 1000, 0).unwrap();
-        let rules = run_batch(AgentKind::Rules, SMALL, 1000, 0).unwrap();
+        let random = run_batch(AgentKind::Random, SMALL, 1000, 0, Boards::Ordinary).unwrap();
+        let rules = run_batch(AgentKind::Rules, SMALL, 1000, 0, Boards::Ordinary).unwrap();
         assert!(
             rules.win_rate() > random.win_rate(),
             "rules {} vs random {}",
@@ -246,8 +290,8 @@ mod tests {
     /// Solver agent beats rules over the same 1,000 boards.
     #[test]
     fn solver_agent_beats_rules() {
-        let rules = run_batch(AgentKind::Rules, SMALL, 1000, 0).unwrap();
-        let solver = run_batch(AgentKind::Solver, SMALL, 1000, 0).unwrap();
+        let rules = run_batch(AgentKind::Rules, SMALL, 1000, 0, Boards::Ordinary).unwrap();
+        let solver = run_batch(AgentKind::Solver, SMALL, 1000, 0, Boards::Ordinary).unwrap();
         assert!(
             solver.win_rate() > rules.win_rate(),
             "solver {} vs rules {}",
@@ -256,9 +300,35 @@ mod tests {
         );
     }
 
+    /// The solver wins every no-guess board, without guessing.
+    #[test]
+    fn solver_wins_every_no_guess_board() {
+        let report = run_batch(AgentKind::Solver, SMALL, 1000, 0, Boards::NoGuess).unwrap();
+        assert_eq!(report.no_guess_found + report.no_guess_missing, 1000);
+        assert_eq!(report.no_guess_missing, 0);
+        assert_eq!(report.won, 1000, "{report}");
+        assert_eq!(report.guesses, 0, "{report}");
+        let text = report.to_string();
+        assert!(
+            text.contains("no-guess boards    1000 found, 0 not found, "),
+            "{text}"
+        );
+        assert_eq!(
+            report,
+            run_batch(AgentKind::Solver, SMALL, 1000, 0, Boards::NoGuess).unwrap()
+        );
+    }
+
+    #[test]
+    fn ordinary_reports_have_no_no_guess_line() {
+        let report = run_batch(AgentKind::Rules, SMALL, 100, 0, Boards::Ordinary).unwrap();
+        assert_eq!(report.no_guess_found + report.no_guess_missing, 0);
+        assert!(!report.to_string().contains("no-guess"));
+    }
+
     #[test]
     fn report_text() {
-        let text = run_batch(AgentKind::Rules, SMALL, 50, 1)
+        let text = run_batch(AgentKind::Rules, SMALL, 50, 1, Boards::Ordinary)
             .unwrap()
             .to_string();
         assert!(text.starts_with("agent rules, board 9,9,10, 50 games, base seed 1\n"));
