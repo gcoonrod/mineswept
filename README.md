@@ -52,6 +52,19 @@ A 9x9 board with 10 mines and a random seed.
 | Right click | Flag or unflag a hidden tile |
 | Middle click | Chord: reveal around a number whose flags are all placed |
 | R | New board with a new seed, at any time |
+| H | Hint: frame one tile and describe it in the HUD, until your next action |
+
+A hint is the first of these that exists, from the solver's analysis of what
+you can see:
+
+| Hint | Frame | HUD |
+|---|---|---|
+| A hidden tile proven safe | green | `hint: safe` |
+| A flagged tile proven safe: the flag is wrong | magenta | `hint: wrong flag` |
+| Nothing proven: the hidden, unflagged tile least likely to be a mine | amber | `hint: guess, 12% mine` |
+
+A new board's hint is its centre, since the first reveal is always safe. Hints
+are unlimited for now; the HUD counts those used on the current board.
 
 ## Developer tools
 
@@ -75,7 +88,7 @@ Script steps are separated by spaces and each runs once animation is idle:
 |---|---|
 | `rX,Y` `fX,Y` `cX,Y` | Send a reveal, flag toggle or chord on tile (X,Y) directly |
 | `LX,Y` `RX,Y` `MX,Y` | Click tile (X,Y) with the left, right or middle button, through normal pointer handling |
-| `key:r` | Press the restart key |
+| `key:r` `key:h` | Press the restart or hint key |
 | `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag |
 | `hud` | Log the HUD and banner text |
 | `state` | Log whether the game is playing or over |
@@ -196,7 +209,7 @@ Measured in a release build, from 1,000 base seeds with a central first reveal:
 
 The `solver` agent wins every no-guess board, without a guess. In the game,
 `MINESWEPT_NO_GUESS=1` swaps each board at the player's first reveal, keeping
-any flags already placed; player builds don't include the solver.
+any flags already placed. Player builds include the solver only for hints.
 
 ## Web build
 

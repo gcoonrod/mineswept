@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+use crate::hint::{Hints, hint_text};
 use crate::{AppState, Game, Outcome};
 
 #[derive(Component)]
@@ -32,6 +33,7 @@ fn spawn_counters(mut commands: Commands) {
 /// the animation by up to ~350 ms (accepted for v0.1).
 fn update_counters(
     game: Res<Game>,
+    hints: Res<Hints>,
     state: Res<State<AppState>>,
     mut counters: Single<&mut Text, With<Counters>>,
 ) {
@@ -41,11 +43,16 @@ fn update_counters(
         AppState::GameOver => "over",
     };
     counters.0 = format!(
-        "Mines {}   Flags {}   Seed {}   ({status})",
+        "Mines {}   Flags {}   Hints {}   Seed {}   ({status})",
         view.mine_count(),
         view.flags_placed(),
+        hints.used,
         game.board.seed(),
     );
+    if let Some(shown) = hints.shown {
+        counters.0.push('\n');
+        counters.0.push_str(&hint_text(shown.kind));
+    }
 }
 
 /// Despawned automatically when the state leaves `GameOver`.

@@ -6,6 +6,9 @@
 //! layout consistent with the view. [`Analysis::recommend`] turns that into
 //! the next move.
 //!
+//! [`hint`] picks one tile for a stuck player: a proven-safe tile, a wrong
+//! flag, or the safest guess.
+//!
 //! [`find_no_guess`] uses the solver to find no-guess boards: seeds whose
 //! board can be won from the first reveal without a single guess.
 //!
@@ -21,6 +24,7 @@
 mod combine;
 mod constraints;
 mod generate;
+mod hint;
 mod recommend;
 mod search;
 
@@ -38,6 +42,7 @@ pub use generate::{
     GenerateError, MAX_ATTEMPTS, NO_GUESS_SALT, NoGuess, SwapError, find_no_guess, is_no_guess,
     no_guess_board,
 };
+pub use hint::{Hint, HintKind, hint};
 pub use recommend::Recommendation;
 
 /// The number of search steps one analysis may take before it gives up on
