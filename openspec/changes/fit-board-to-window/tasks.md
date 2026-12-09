@@ -31,7 +31,7 @@
 
 ## 4. Hosted verification
 
-- [ ] 4.1 Push `feature/fit-board-to-window` and open a pull request into `develop`; verify all three CI jobs pass. Ask the user to check:
+- [x] 4.1 Push `feature/fit-board-to-window` and open a pull request into `develop`; verify all three CI jobs pass. Ask the user to check: (PR #8: fmt, clippy 36s; test 1m1s; web build 48s. The user checked expert boards and resizing on desktop, and the page fill on the web: all right.)
   - on desktop: expert boards, and shrinking and enlarging the window;
   - on the web: the page is filled, and resizing the tab works.
 
