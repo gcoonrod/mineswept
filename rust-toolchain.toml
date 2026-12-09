@@ -1,5 +1,7 @@
 [toolchain]
-channel = "stable"
+# Pinned, so CI's build caches only go cold when the toolchain is upgraded on
+# purpose. Upgrade by editing this line in its own commit.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 # The web build (scripts/build-web.sh) and CI's wasm check need this target.
 targets = ["wasm32-unknown-unknown"]
