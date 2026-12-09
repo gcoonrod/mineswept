@@ -16,6 +16,15 @@ pedantic = { level = "warn", priority = -1 }
 [profile.dev.package."*"]
 opt-level = 2
 
+# Clippy and tests in scripts/ci.sh: dependencies unoptimised and no debuginfo,
+# so a cold build is several times faster. Local play keeps the dev profile.
+[profile.ci]
+inherits = "dev"
+debug = false
+
+[profile.ci.package."*"]
+opt-level = 0
+
 # Size-tuned web builds (see scripts/build-web.sh). `strip` stays off:
 # wasm-bindgen needs the target_features section and removes names itself.
 [profile.web]
@@ -25,3 +34,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = false
+
+# CI web builds (scripts/ci.sh web): playable and quick to build. Without LTO
+# the module is about 25% larger gzipped than with the full `web` profile.
+[profile.web-preview]
+inherits = "web"
+lto = false
+codegen-units = 16
