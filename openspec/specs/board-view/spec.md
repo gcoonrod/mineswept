@@ -7,7 +7,7 @@ Lets a person play a board on screen: what each tile looks like, how clicks beco
 ## Requirements
 
 ### Requirement: Starting board
-On launch the game SHALL show a 9x9 board with 10 mines, created with a new random seed, with every tile hidden.
+On launch the game SHALL open a 1280×800 window and show a 9x9 board with 10 mines, created with a new random seed, with every tile hidden.
 
 #### Scenario: Launch
 - **WHEN** the game starts
@@ -16,6 +16,10 @@ On launch the game SHALL show a 9x9 board with 10 mines, created with a new rand
 #### Scenario: Fresh seed each launch
 - **WHEN** the game is started twice
 - **THEN** the two boards use different seeds
+
+#### Scenario: Window size
+- **WHEN** the desktop game starts
+- **THEN** its window is 1280 by 800 logical pixels
 
 ### Requirement: Tile appearance
 Each tile SHALL be drawn according to what the player may know. A hidden tile, a flagged tile and a revealed tile MUST look distinct. A revealed tile SHALL show its number, with a distinct colour per number, and SHALL show no number when it is 0.
@@ -136,11 +140,15 @@ The game SHALL show the board's mine count, the number of flags placed and the b
 - **THEN** its seed is shown
 
 ### Requirement: Web build
-The game SHALL also run in a web browser, with the same behaviour as the desktop build, including random seeds.
+The game SHALL also run in a web browser, with the same behaviour as the desktop build, including random seeds. The game SHALL fill the browser page and follow it when it is resized.
 
 #### Scenario: Play in a browser
 - **WHEN** the web build is opened in a browser
 - **THEN** a board is shown and responds to clicks and the restart key as on desktop
+
+#### Scenario: Fill the page
+- **WHEN** the web build is opened, and when the browser is later resized
+- **THEN** the game covers the whole page, and the board fits inside it
 
 ### Requirement: Hint key
 Pressing H on a board in progress or not started SHALL show the solver's hint: the hinted tile SHALL get a frame coloured by the kind of hint (safe, wrong flag or guess), and the HUD SHALL describe it, giving the chance of a mine for a guess. The HUD SHALL count the hints used on the current board. The hint SHALL stay until the next action or a new board. On a finished board, H SHALL do nothing.
@@ -164,3 +172,26 @@ Pressing H on a board in progress or not started SHALL show the solver's hint: t
 #### Scenario: Finished board
 - **WHEN** the player presses H after winning or losing
 - **THEN** nothing changes
+
+### Requirement: Board fits the window
+The whole board SHALL be visible below the HUD, at any supported board size and any window or browser size. When the board would not fit at full size, the view SHALL shrink it just enough to fit. It SHALL never enlarge a board beyond full size. The view SHALL fit again whenever the window or browser is resized and whenever a new board starts. Every visible tile SHALL respond to clicks at any zoom.
+
+#### Scenario: Small board at full size
+- **WHEN** a 9×9 board is shown in the starting window
+- **THEN** its tiles are shown at full size, not enlarged
+
+#### Scenario: Expert board fits
+- **WHEN** a 30×16 board is shown
+- **THEN** all 480 tiles are visible below the HUD
+
+#### Scenario: Corner tiles respond
+- **WHEN** the player left-clicks each corner tile of a 30×16 board
+- **THEN** each click reveals or chords that tile
+
+#### Scenario: Window shrunk
+- **WHEN** the player makes the window smaller than the board
+- **THEN** the board shrinks so it is still wholly visible, and clicks still reach the tile under the pointer
+
+#### Scenario: Window enlarged again
+- **WHEN** the player makes the window large again
+- **THEN** the board returns to full size, and is not enlarged past it
