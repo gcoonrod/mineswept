@@ -43,7 +43,7 @@
 ## 5. Docs and hosted verification
 
 - [x] 5.1 Update the README: the generator, `--no-guess` in the Simulation section with measured attempts, and `MINESWEPT_NO_GUESS` in the developer tools list; verify every command shown runs as documented
-- [ ] 5.2 Push `feature/no-guess-boards` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes
+- [x] 5.2 Push `feature/no-guess-boards` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes (PR #6: fmt, clippy 33s; test 56s; web build 52s)
 
 ## Workflow follow-up
 
