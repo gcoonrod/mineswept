@@ -14,7 +14,7 @@ mod game;
 pub mod replay;
 
 pub use agent::{AGENT_SALT, Agent, Move, agent_rng};
-pub use agents::{AgentKind, RandomAgent, RulesAgent};
+pub use agents::{AgentKind, RandomAgent, RulesAgent, SolverAgent};
 pub use batch::{BatchReport, KEPT_LOSSES, run_batch, wilson_interval};
 pub use game::{Abandoned, GameRecord, Outcome, action_limit, play};
 pub use replay::{Ending, Replay};

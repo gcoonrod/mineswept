@@ -1,0 +1,12 @@
+[package]
+name = "mineswept-solver"
+description = "Mineswept solver: proofs and mine chances from a player's view of a board."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mineswept-core = { path = "../core" }

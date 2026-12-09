@@ -3620,6 +3620,14 @@ name = "mineswept-sim"
 version = "0.2.0-dev"
 dependencies = [
  "mineswept-core",
+ "mineswept-solver",
+]
+
+[[package]]
+name = "mineswept-solver"
+version = "0.2.0-dev"
+dependencies = [
+ "mineswept-core",
 ]
 
 [[package]]

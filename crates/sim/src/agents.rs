@@ -1,5 +1,6 @@
 //! The built-in agents.
 
+use std::collections::VecDeque;
 use std::fmt;
 
 use mineswept_core::{Action, BoardStatus, BoardView, GameRng, Pos, TileView};
@@ -65,6 +66,52 @@ impl Agent for RulesAgent {
         }
         single_number_move(*view)
             .unwrap_or_else(|| Move::guessed(Action::Reveal(random_covered(*view, &mut self.rng))))
+    }
+}
+
+/// Plays what the solver proves, and the solver's safest guess when nothing
+/// is proven. Never flags, and makes no random choices.
+///
+/// It keeps the proven-safe tiles of its last analysis and plays them in
+/// order, skipping any a flood fill has since uncovered, and analyses the
+/// board again only once they are used up. Uncovering a proven-safe tile
+/// only adds information, so the remaining proofs stay valid.
+#[derive(Debug, Clone, Default)]
+pub struct SolverAgent {
+    proven: VecDeque<Pos>,
+}
+
+impl SolverAgent {
+    /// A solver agent. Its games depend only on the board's seed.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Agent for SolverAgent {
+    fn next_move(&mut self, view: &BoardView<'_>) -> Move {
+        while let Some(pos) = self.proven.pop_front() {
+            if view.tile(pos) == Some(TileView::Hidden) {
+                return Move::deduced(Action::Reveal(pos));
+            }
+        }
+        let analysis = mineswept_solver::analyse(*view);
+        self.proven = analysis
+            .safe_tiles()
+            .filter(|&pos| view.tile(pos) == Some(TileView::Hidden))
+            .collect();
+        if let Some(pos) = self.proven.pop_front() {
+            return Move::deduced(Action::Reveal(pos));
+        }
+        match analysis.recommend() {
+            Some(next) => Move {
+                action: Action::Reveal(next.pos),
+                guess: next.guess,
+            },
+            // The runner never asks about a finished board.
+            None => Move::guessed(Action::Reveal(Pos::new(0, 0))),
+        }
     }
 }
 
@@ -138,11 +185,13 @@ pub enum AgentKind {
     Random,
     /// [`RulesAgent`].
     Rules,
+    /// [`SolverAgent`].
+    Solver,
 }
 
 impl AgentKind {
     /// Every built-in agent.
-    pub const ALL: [Self; 2] = [Self::Random, Self::Rules];
+    pub const ALL: [Self; 3] = [Self::Random, Self::Rules, Self::Solver];
 
     /// The agent's name on the command line and in replays.
     #[must_use]
@@ -150,6 +199,7 @@ impl AgentKind {
         match self {
             Self::Random => "random",
             Self::Rules => "rules",
+            Self::Solver => "solver",
         }
     }
 
@@ -165,6 +215,7 @@ impl AgentKind {
         match self {
             Self::Random => Box::new(RandomAgent::new(seed)),
             Self::Rules => Box::new(RulesAgent::new(seed)),
+            Self::Solver => Box::new(SolverAgent::new()),
         }
     }
 }
@@ -235,6 +286,32 @@ mod tests {
         }
     }
 
+    /// Solver agent plays only proven moves: no deduced move uncovers a mine.
+    #[test]
+    fn solver_agent_deductions_are_sound() {
+        for seed in 0..1000 {
+            let record = play(SMALL, seed, &mut SolverAgent::new()).unwrap();
+            assert!(
+                matches!(record.outcome, Outcome::Won | Outcome::Lost),
+                "seed {seed}: {:?}",
+                record.outcome
+            );
+            let mut board = Board::new(SMALL, seed).unwrap();
+            for action in record.actions() {
+                board.apply(action).unwrap();
+            }
+            let mines = &board.view().game_over().expect("finished").mines;
+            for mv in &record.moves {
+                let Action::Reveal(pos) = mv.action else {
+                    panic!("seed {seed}: the solver agent played {:?}", mv.action);
+                };
+                if !mv.guess {
+                    assert!(!mines.contains(&pos), "seed {seed}: revealed mine {pos}");
+                }
+            }
+        }
+    }
+
     /// Random agent's moves: checks each move against the view it was chosen
     /// from.
     #[test]
@@ -262,7 +339,7 @@ mod tests {
         for kind in AgentKind::ALL {
             assert_eq!(AgentKind::from_name(kind.name()), Some(kind));
         }
-        assert_eq!(AgentKind::from_name("solver"), None);
+        assert_eq!(AgentKind::from_name("oracle"), None);
     }
 
     #[test]

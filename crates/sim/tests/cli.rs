@@ -43,6 +43,31 @@ fn run_a_batch() {
 }
 
 #[test]
+fn run_the_solver() {
+    let output = sim(&["run", "--agent", "solver", "--games", "50", "--seed", "3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("agent solver, board 9,9,10, 50 games, base seed 3\n"),
+        "{}",
+        stdout(&output)
+    );
+
+    let path = temp_file("solver.replay");
+    let played = sim(&[
+        "play",
+        "--agent",
+        "solver",
+        "--seed",
+        "4",
+        "--out",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(played.status.code(), Some(0), "{}", stderr(&played));
+    let replayed = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(replayed.status.code(), Some(0), "{}", stderr(&replayed));
+}
+
+#[test]
 fn same_batch_same_output() {
     let args = ["run", "--board", "8,8,10", "--games", "100", "--seed", "9"];
     let (first, second) = (sim(&args), sim(&args));
