@@ -16,7 +16,7 @@ in [`openspec/changes/`](openspec/changes/) and finished work in
 
 ```
 Cargo.toml          workspace manifest: shared version, edition, lints, web profile
-rust-toolchain.toml pinned stable toolchain, with the wasm target
+rust-toolchain.toml pinned toolchain (Rust 1.100.1), with the wasm target
 .cargo/config.toml  the `cargo dev` alias
 .github/workflows/  CI (runs scripts/ci.sh)
 crates/
@@ -138,7 +138,7 @@ On GitHub, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the
 manual runs. The web build stands in for the `wasm check`. A newer push cancels
 the older run. Pushes and manual runs save each job's build cache; pull requests
 restore the one saved by `develop`. With a warm cache a run takes a few
-minutes; after `Cargo.lock` or the stable toolchain changes, the first run
+minutes; after `Cargo.lock` or the pinned toolchain in `rust-toolchain.toml` changes, the first run
 rebuilds every dependency and takes longer.
 
 The `web` job's output is attached to each run as the `mineswept-web` artifact
@@ -157,3 +157,5 @@ Third-party actions are pinned to commit SHAs, with the release tag in a comment
 - **Branching:** git-flow. Work happens on `feature/<change-name>` branches off
   `develop`; releases are cut on `release/x.y.z`, merged to `main` and tagged.
 - **Versioning:** [semver](https://semver.org/), `0.x` until the save format is stable.
+  `develop` carries the next release's version with a `-dev` suffix (now `0.2.0-dev`);
+  the release branch drops the suffix.
