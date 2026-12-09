@@ -43,7 +43,7 @@
 
 ## 5. Hosted verification
 
-- [ ] 5.1 Push `feature/headless-sim` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes
+- [x] 5.1 Push `feature/headless-sim` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes (PR #4: fmt, clippy 40s; test 1m11s; web build 43s)
 
 ## Workflow follow-up
 
