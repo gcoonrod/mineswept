@@ -3616,6 +3616,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mineswept-sim"
+version = "0.2.0-dev"
+dependencies = [
+ "mineswept-core",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
