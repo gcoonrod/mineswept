@@ -89,6 +89,32 @@ pub struct Replay {
     pub ending: Ending,
 }
 
+/// The replay of `record`, played by `agent`, as text. For a game that
+/// asked for a no-guess board, a comment after the version line names the
+/// base seed and the attempts; replaying ignores it.
+#[must_use]
+pub fn record_text(record: &GameRecord, agent: &str) -> String {
+    let text = Replay::from_record(record, agent).to_text();
+    let Some(no_guess) = record.no_guess else {
+        return text;
+    };
+    let note = if no_guess.found {
+        format!(
+            "# no-guess board from base seed {} after {} attempts",
+            no_guess.base_seed, no_guess.attempts
+        )
+    } else {
+        format!(
+            "# no no-guess board from base seed {} in {} attempts: an ordinary board",
+            no_guess.base_seed, no_guess.attempts
+        )
+    };
+    match text.split_once('\n') {
+        Some((version, rest)) => format!("{version}\n{note}\n{rest}"),
+        None => text,
+    }
+}
+
 /// The result of replaying a [`Replay`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Check {
@@ -138,6 +164,8 @@ impl Replay {
     }
 
     /// The replay as text, in the format described in the module docs.
+    ///
+    /// [`record_text`] also notes how a no-guess board was found.
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = format!(
@@ -312,6 +340,34 @@ mod tests {
     use crate::game::play;
 
     const SMALL: BoardConfig = BoardConfig::new(9, 9, 10);
+
+    #[test]
+    fn no_guess_replays_round_trip_with_a_note() {
+        use crate::game::{Boards, play_boards};
+
+        for seed in 0..20 {
+            let kind = AgentKind::Rules;
+            let record =
+                play_boards(SMALL, seed, kind.build(seed).as_mut(), Boards::NoGuess).unwrap();
+            let no_guess = record
+                .no_guess
+                .expect("the game asked for a no-guess board");
+            assert!(no_guess.found);
+            let text = record_text(&record, kind.name());
+            let note = format!(
+                "# no-guess board from base seed {seed} after {} attempts",
+                no_guess.attempts
+            );
+            assert_eq!(text.lines().nth(1), Some(note.as_str()), "{text}");
+            let replay = Replay::parse(&text).unwrap();
+            assert_eq!(replay, Replay::from_record(&record, kind.name()));
+            assert_eq!(replay.seed, record.seed);
+            assert!(replay.check().unwrap().matches(), "seed {seed}");
+        }
+        // Ordinary games get no note.
+        let record = play(SMALL, 1, AgentKind::Rules.build(1).as_mut()).unwrap();
+        assert!(!record_text(&record, "rules").contains('#'));
+    }
 
     fn replay_of(kind: AgentKind, seed: u64) -> Replay {
         let record = play(SMALL, seed, kind.build(seed).as_mut()).unwrap();

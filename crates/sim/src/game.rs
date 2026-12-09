@@ -4,7 +4,32 @@ use mineswept_core::{
     Action, Board, BoardConfig, BoardStatus, BoardView, ConfigError, Rejection, TileView,
 };
 
+use mineswept_solver::{GenerateError, SwapError, no_guess_board};
+
 use crate::agent::{Agent, Move};
+
+/// Which boards a game is played on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Boards {
+    /// The board from the game's seed.
+    #[default]
+    Ordinary,
+    /// The board is swapped for its no-guess version at the first reveal,
+    /// using the game's seed as the base seed.
+    NoGuess,
+}
+
+/// What happened when a game asked for a no-guess board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoGuessResult {
+    /// The game's seed, which the no-guess seed was searched from.
+    pub base_seed: u64,
+    /// Whether a no-guess board was found; if not, the ordinary board was
+    /// played.
+    pub found: bool,
+    /// Seeds tried.
+    pub attempts: u32,
+}
 
 /// Why a game ended without being won or lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +73,11 @@ impl Outcome {
 pub struct GameRecord {
     /// The board size.
     pub config: BoardConfig,
-    /// The board's seed.
+    /// The board's seed: the game's seed, or the no-guess seed found from
+    /// it. Replays use this seed.
     pub seed: u64,
+    /// Set when the game asked for a no-guess board.
+    pub no_guess: Option<NoGuessResult>,
     /// Every move played, in order. A refused move is the last one.
     pub moves: Vec<Move>,
     /// How the game ended.
@@ -100,7 +128,24 @@ pub fn play(
     seed: u64,
     agent: &mut dyn Agent,
 ) -> Result<GameRecord, ConfigError> {
+    play_boards(config, seed, agent, Boards::Ordinary)
+}
+
+/// Like [`play`], on the kind of board `boards` asks for. With
+/// [`Boards::NoGuess`], the board is swapped for its no-guess version at the
+/// agent's first reveal; if none is found, the ordinary board is played.
+///
+/// # Errors
+///
+/// Returns a [`ConfigError`] when `config` is not a playable board.
+pub fn play_boards(
+    config: BoardConfig,
+    seed: u64,
+    agent: &mut dyn Agent,
+    boards: Boards,
+) -> Result<GameRecord, ConfigError> {
     let mut board = Board::new(config, seed)?;
+    let mut no_guess = None;
     let limit = action_limit(config);
     let mut moves = Vec::new();
     let outcome = loop {
@@ -114,6 +159,28 @@ pub fn play(
         }
         let mv = agent.next_move(&board.view());
         moves.push(mv);
+        if boards == Boards::NoGuess
+            && board.status() == BoardStatus::NotStarted
+            && let Action::Reveal(first) = mv.action
+            && board.view().tile(first) == Some(TileView::Hidden)
+        {
+            no_guess = Some(match no_guess_board(&board, first) {
+                Ok((swapped, found)) => {
+                    board = swapped;
+                    NoGuessResult {
+                        base_seed: seed,
+                        found: true,
+                        attempts: found.attempts,
+                    }
+                }
+                Err(SwapError::Generate(GenerateError::NotFound { attempts })) => NoGuessResult {
+                    base_seed: seed,
+                    found: false,
+                    attempts,
+                },
+                Err(error) => unreachable!("a hidden tile of a fresh, valid board: {error}"),
+            });
+        }
         if let Err(rejection) = board.apply(mv.action) {
             break Outcome::Abandoned(Abandoned::Refused {
                 action: mv.action,
@@ -123,7 +190,8 @@ pub fn play(
     };
     Ok(GameRecord {
         config,
-        seed,
+        seed: board.seed(),
+        no_guess,
         moves,
         outcome,
         uncovered: uncovered_safe_tiles(board.view()),

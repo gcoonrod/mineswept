@@ -68,6 +68,50 @@ fn run_the_solver() {
 }
 
 #[test]
+fn no_guess_boards() {
+    let output = sim(&[
+        "run",
+        "--agent",
+        "solver",
+        "--games",
+        "100",
+        "--seed",
+        "5",
+        "--no-guess",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("no-guess boards    100 found, 0 not found"),
+        "{out}"
+    );
+    assert!(out.contains("won           100  100.0%"), "{out}");
+
+    let path = temp_file("no-guess.replay");
+    let played = sim(&[
+        "play",
+        "--no-guess",
+        "--seed",
+        "8",
+        "--out",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(played.status.code(), Some(0), "{}", stderr(&played));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("# no-guess board from base seed 8 after "),
+        "{text}"
+    );
+    let replayed = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(replayed.status.code(), Some(0), "{}", stderr(&replayed));
+
+    assert_usage_error(
+        &sim(&["run", "--no-guess", "yes"]),
+        "unexpected argument \"yes\"",
+    );
+}
+
+#[test]
 fn same_batch_same_output() {
     let args = ["run", "--board", "8,8,10", "--games", "100", "--seed", "9"];
     let (first, second) = (sim(&args), sim(&args));

@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 mineswept-core = { path = "../core" }
+# Only developer builds use the solver (MINESWEPT_NO_GUESS).
+mineswept-solver = { path = "../solver", optional = true }
 # 2D board and UI only: leaves out 3D, PBR, glTF and audio.
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui"] }
 getrandom = "0.4"
@@ -20,6 +22,6 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [features]
 # Developer tools: scripted runs, diagnostics, rendering overrides.
-dev = []
+dev = ["dep:mineswept-solver"]
 # Faster incremental native builds; never for release or web builds.
 dynamic_linking = ["bevy/dynamic_linking"]
