@@ -7,7 +7,9 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.1 (playable core): one playable board, on desktop and in the browser. The
+v0.2 (solver + headless sim): a playable board on desktop and in the browser,
+with hints and no-guess boards, a minesweeper solver, and a headless simulator
+that measures agents over thousands of seeded games. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
