@@ -47,7 +47,7 @@
 
 ## 4. Hosted verification
 
-- [ ] 4.1 Push `feature/solver` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes
+- [x] 4.1 Push `feature/solver` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes (PR #5: fmt, clippy 49s; test 1m59s; web build 1m5s)
 
 ## Workflow follow-up
 
