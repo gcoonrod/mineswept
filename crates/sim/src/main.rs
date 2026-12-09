@@ -1,0 +1,204 @@
+//! The `mineswept-sim` command: play boards headless, print statistics,
+//! save and check replays. Run `mineswept-sim help` for usage.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use mineswept_core::BoardConfig;
+use mineswept_sim::{
+    AgentKind, Boards, Replay, board_spec, parse_board, play_boards, record_text, run_batch,
+};
+
+const USAGE: &str = "\
+usage:
+  mineswept-sim run    [--agent rules|random|solver] [--board W,H,M] [--games N] [--seed S] [--no-guess]
+  mineswept-sim play   [--agent rules|random|solver] [--board W,H,M] --seed S [--out FILE] [--no-guess]
+  mineswept-sim replay FILE
+
+  run     play N seeded games (default 1000, base seed 0) and print statistics
+  play    play the game with seed S and write its replay to FILE or stdout
+  replay  play a replay file again and check it ends as recorded
+
+  --agent defaults to rules, --board to 9,9,10 (W wide, H high, M mines)
+  --no-guess swaps each board, at its first reveal, for one that can be won
+             without guessing, searched from the game's seed";
+
+/// Why the command failed.
+enum Failure {
+    /// Bad arguments: exit status 2, with usage.
+    Usage(String),
+    /// The work itself failed: exit status 1.
+    Failed(String),
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage(message)) => {
+            eprintln!("error: {message}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+        Err(Failure::Failed(message)) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), Failure> {
+    let Some((command, rest)) = args.split_first() else {
+        return Err(Failure::Usage("no command given".into()));
+    };
+    match command.as_str() {
+        "run" => run_command(&Flags::parse(
+            rest,
+            &["agent", "board", "games", "seed"],
+            &["no-guess"],
+        )?),
+        "play" => play_command(&Flags::parse(
+            rest,
+            &["agent", "board", "seed", "out"],
+            &["no-guess"],
+        )?),
+        "replay" => match rest {
+            [file] => replay_command(file),
+            _ => Err(Failure::Usage("replay takes exactly one file".into())),
+        },
+        "help" | "--help" | "-h" => emit(&format!("{USAGE}\n")),
+        other => Err(Failure::Usage(format!("unknown command {other:?}"))),
+    }
+}
+
+/// `--key value` flags, and `--switch` flags that take no value.
+struct Flags(HashMap<String, String>);
+
+impl Flags {
+    fn parse(args: &[String], allowed: &[&str], switches: &[&str]) -> Result<Self, Failure> {
+        let mut flags = HashMap::new();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if let Some(switch) = arg.strip_prefix("--").filter(|key| switches.contains(key)) {
+                if flags.insert(switch.to_owned(), String::new()).is_some() {
+                    return Err(Failure::Usage(format!("{arg} is given twice")));
+                }
+                continue;
+            }
+            let Some(key) = arg.strip_prefix("--").filter(|key| allowed.contains(key)) else {
+                return Err(Failure::Usage(format!("unexpected argument {arg:?}")));
+            };
+            let Some(value) = args.next() else {
+                return Err(Failure::Usage(format!("{arg} needs a value")));
+            };
+            if flags.insert(key.to_owned(), value.clone()).is_some() {
+                return Err(Failure::Usage(format!("{arg} is given twice")));
+            }
+        }
+        Ok(Self(flags))
+    }
+
+    fn boards(&self) -> Boards {
+        if self.0.contains_key("no-guess") {
+            Boards::NoGuess
+        } else {
+            Boards::Ordinary
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    fn agent(&self) -> Result<AgentKind, Failure> {
+        let name = self.get("agent").unwrap_or("rules");
+        AgentKind::from_name(name).ok_or_else(|| Failure::Usage(format!("unknown agent {name:?}")))
+    }
+
+    fn board(&self) -> Result<BoardConfig, Failure> {
+        parse_board(self.get("board").unwrap_or("9,9,10")).map_err(Failure::Usage)
+    }
+
+    fn number<T: std::str::FromStr>(&self, key: &str) -> Result<Option<T>, Failure> {
+        self.get(key)
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|_| Failure::Usage(format!("--{key} {value:?} is not a valid number")))
+            })
+            .transpose()
+    }
+}
+
+fn run_command(flags: &Flags) -> Result<(), Failure> {
+    let agent = flags.agent()?;
+    let config = flags.board()?;
+    let games = flags.number::<u32>("games")?.unwrap_or(1000);
+    if games == 0 {
+        return Err(Failure::Usage("--games must be at least 1".into()));
+    }
+    let seed = flags.number::<u64>("seed")?.unwrap_or(0);
+    let report = run_batch(agent, config, games, seed, flags.boards())
+        .map_err(|error| Failure::Usage(error.to_string()))?;
+    emit(&report.to_string())
+}
+
+fn play_command(flags: &Flags) -> Result<(), Failure> {
+    let agent = flags.agent()?;
+    let config = flags.board()?;
+    let Some(seed) = flags.number::<u64>("seed")? else {
+        return Err(Failure::Usage("play needs --seed".into()));
+    };
+    let record = play_boards(config, seed, agent.build(seed).as_mut(), flags.boards())
+        .map_err(|error| Failure::Usage(error.to_string()))?;
+    let text = record_text(&record, agent.name());
+    match flags.get("out") {
+        Some(path) => fs::write(path, text)
+            .map_err(|error| Failure::Failed(format!("cannot write {path}: {error}")))?,
+        None => emit(&text)?,
+    }
+    let guesses = record.guesses();
+    eprintln!(
+        "{agent} on {} with seed {seed}: {} after {} actions ({guesses} {})",
+        board_spec(config),
+        record.outcome.name(),
+        record.moves.len(),
+        if guesses == 1 { "guess" } else { "guesses" },
+    );
+    Ok(())
+}
+
+fn replay_command(path: &str) -> Result<(), Failure> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| Failure::Failed(format!("cannot read {path}: {error}")))?;
+    let replay =
+        Replay::parse(&text).map_err(|error| Failure::Failed(format!("{path}: {error}")))?;
+    let check = replay
+        .check()
+        .map_err(|error| Failure::Failed(format!("{path}: {error}")))?;
+    if check.matches() {
+        emit(&format!(
+            "{path}: {} after {} actions, as recorded\n",
+            check.actual,
+            replay.actions.len()
+        ))
+    } else {
+        Err(Failure::Failed(format!(
+            "{path}: recorded {}, but replaying gives {}",
+            check.recorded, check.actual
+        )))
+    }
+}
+
+/// Writes `text` to stdout. A reader that closed the pipe early (`| head`)
+/// is not an error.
+fn emit(text: &str) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            Err(Failure::Failed(format!("cannot write output: {error}")))
+        }
+        _ => Ok(()),
+    }
+}

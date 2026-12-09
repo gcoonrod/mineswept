@@ -1,0 +1,106 @@
+# Runs scripts/ci.sh, the same checks developers run locally.
+name: CI
+
+on:
+  push:
+    branches: [develop, main, "release/**"]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental artifacts only bloat the cache in CI.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # lint, test and web each build the dependencies once, in parallel; see the
+  # "Continuous integration" section of the README.
+  lint:
+    name: fmt, clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # What Bevy's 2d + ui features need on Linux (audio is off, so no ALSA).
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
+
+      # The toolchain, components and wasm target come from rust-toolchain.toml.
+      # Pull requests restore the cache saved by develop; they never save one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Lint
+        run: scripts/ci.sh lint
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Test
+        run: scripts/ci.sh test
+
+  web:
+    name: web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Named after the build profile: rust-cache's key ignores profile
+          # changes in Cargo.toml and never overwrites an existing entry, so a
+          # profile change needs a new key here.
+          key: web-preview
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      # wasm-bindgen-cli must match the wasm-bindgen crate in Cargo.lock.
+      - name: Read wasm-bindgen version
+        id: versions
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "wasm-bindgen=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: wasm-bindgen@${{ steps.versions.outputs.wasm-bindgen }}
+
+      # The quick web-preview profile; scripts/build-web.sh's default builds
+      # the full size-tuned module.
+      - name: Web build
+        run: scripts/ci.sh web
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mineswept-web
+          path: target/web/
+          if-no-files-found: error
+          retention-days: 14

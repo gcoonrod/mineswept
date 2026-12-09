@@ -1,0 +1,208 @@
+//! Runs the built `mineswept-sim` binary, one test per command-line scenario.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn sim(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mineswept-sim"))
+        .args(args)
+        .output()
+        .expect("the binary runs")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A path in the temp directory, unique to this test run and `name`.
+fn temp_file(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("mineswept-sim-{}-{name}", std::process::id()))
+}
+
+fn assert_usage_error(output: &Output, expected: &str) {
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(output));
+    let err = stderr(output);
+    assert!(err.contains(expected), "{err}");
+    assert!(err.contains("usage:"), "{err}");
+}
+
+#[test]
+fn run_a_batch() {
+    let output = sim(&["run", "--agent", "random", "--games", "50", "--seed", "3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with("agent random, board 9,9,10, 50 games, base seed 3\n"),
+        "{out}"
+    );
+    assert!(out.contains("95% CI"), "{out}");
+}
+
+#[test]
+fn run_the_solver() {
+    let output = sim(&["run", "--agent", "solver", "--games", "50", "--seed", "3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("agent solver, board 9,9,10, 50 games, base seed 3\n"),
+        "{}",
+        stdout(&output)
+    );
+
+    let path = temp_file("solver.replay");
+    let played = sim(&[
+        "play",
+        "--agent",
+        "solver",
+        "--seed",
+        "4",
+        "--out",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(played.status.code(), Some(0), "{}", stderr(&played));
+    let replayed = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(replayed.status.code(), Some(0), "{}", stderr(&replayed));
+}
+
+#[test]
+fn no_guess_boards() {
+    let output = sim(&[
+        "run",
+        "--agent",
+        "solver",
+        "--games",
+        "100",
+        "--seed",
+        "5",
+        "--no-guess",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("no-guess boards    100 found, 0 not found"),
+        "{out}"
+    );
+    assert!(out.contains("won           100  100.0%"), "{out}");
+
+    let path = temp_file("no-guess.replay");
+    let played = sim(&[
+        "play",
+        "--no-guess",
+        "--seed",
+        "8",
+        "--out",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(played.status.code(), Some(0), "{}", stderr(&played));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("# no-guess board from base seed 8 after "),
+        "{text}"
+    );
+    let replayed = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(replayed.status.code(), Some(0), "{}", stderr(&replayed));
+
+    assert_usage_error(
+        &sim(&["run", "--no-guess", "yes"]),
+        "unexpected argument \"yes\"",
+    );
+}
+
+#[test]
+fn same_batch_same_output() {
+    let args = ["run", "--board", "8,8,10", "--games", "100", "--seed", "9"];
+    let (first, second) = (sim(&args), sim(&args));
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(stdout(&first), stdout(&second));
+}
+
+#[test]
+fn play_then_replay() {
+    let path = temp_file("round-trip.replay");
+    let output = sim(&["play", "--seed", "12", "--out", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).starts_with("rules on 9,9,10 with seed 12: "),
+        "{}",
+        stderr(&output)
+    );
+
+    let replayed = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(replayed.status.code(), Some(0), "{}", stderr(&replayed));
+    assert!(
+        stdout(&replayed).contains("as recorded"),
+        "{}",
+        stdout(&replayed)
+    );
+
+    // Without --out the replay goes to stdout, identically.
+    let to_stdout = sim(&["play", "--seed", "12"]);
+    assert_eq!(stdout(&to_stdout), std::fs::read_to_string(&path).unwrap());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn tampered_replay_exits_1() {
+    let played = sim(&["play", "--seed", "5"]);
+    let text = stdout(&played);
+    let result = text.lines().last().unwrap();
+    let flipped = if result == "result won" {
+        "result lost"
+    } else {
+        "result won"
+    };
+    let path = temp_file("tampered.replay");
+    std::fs::write(&path, text.replace(result, flipped)).unwrap();
+
+    let output = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("but replaying gives"),
+        "{}",
+        stderr(&output)
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn unreadable_replay_exits_1() {
+    let path = temp_file("unreadable.replay");
+    std::fs::write(
+        &path,
+        "mineswept-replay 1\nboard 9,9,10\nseed 1\nagent rules\npoke 1,1\n",
+    )
+    .unwrap();
+    let output = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("line 5:"), "{}", stderr(&output));
+    std::fs::remove_file(path).unwrap();
+
+    let missing = sim(&["replay", temp_file("missing.replay").to_str().unwrap()]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("cannot read"),
+        "{}",
+        stderr(&missing)
+    );
+}
+
+#[test]
+fn invalid_arguments_exit_2() {
+    assert_usage_error(&sim(&["run", "--board", "3,3,9"]), "3,3,9");
+    assert_usage_error(&sim(&["run", "--agent", "oracle"]), "unknown agent");
+    assert_usage_error(&sim(&["solve"]), "unknown command");
+    assert_usage_error(&sim(&["play"]), "--seed");
+    assert_usage_error(&sim(&["run", "--games", "0"]), "--games");
+    assert_usage_error(&sim(&["run", "--games"]), "needs a value");
+    assert_usage_error(&sim(&[]), "no command");
+}
+
+#[test]
+fn help_exits_0() {
+    let output = sim(&["help"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains("mineswept-sim run"));
+}

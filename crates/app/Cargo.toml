@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 mineswept-core = { path = "../core" }
+mineswept-solver = { path = "../solver" }
 # 2D board and UI only: leaves out 3D, PBR, glTF and audio.
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui"] }
 getrandom = "0.4"

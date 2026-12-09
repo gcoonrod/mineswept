@@ -7,7 +7,9 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.1 (playable core): one playable board, on desktop and in the browser. The
+v0.2 (solver + headless sim): a playable board on desktop and in the browser,
+with hints and no-guess boards, a minesweeper solver, and a headless simulator
+that measures agents over thousands of seeded games. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
@@ -16,17 +18,21 @@ in [`openspec/changes/`](openspec/changes/) and finished work in
 
 ```
 Cargo.toml          workspace manifest: shared version, edition, lints, web profile
-rust-toolchain.toml pinned stable toolchain
+rust-toolchain.toml pinned toolchain (Rust 1.100.1), with the wasm target
 .cargo/config.toml  the `cargo dev` alias
+.github/workflows/  CI (runs scripts/ci.sh)
 crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
+  solver/           mineswept-solver: proofs and mine chances from a player's view
+  sim/              mineswept-sim: headless play by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
+  ci.sh             every check CI runs
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
-engine (`core` now; `run` and `meta` later). Only the frontend crate (`app`)
+engine (`core`, `solver` and `sim` now; `run` and `meta` later). Only the frontend crate (`app`)
 depends on Bevy. Frontends drive the rules with actions and render the events
 they return.
 
@@ -48,6 +54,19 @@ A 9x9 board with 10 mines and a random seed.
 | Right click | Flag or unflag a hidden tile |
 | Middle click | Chord: reveal around a number whose flags are all placed |
 | R | New board with a new seed, at any time |
+| H | Hint: frame one tile and describe it in the HUD, until your next action |
+
+A hint is the first of these that exists, from the solver's analysis of what
+you can see:
+
+| Hint | Frame | HUD |
+|---|---|---|
+| A hidden tile proven safe | green | `hint: safe` |
+| A flagged tile proven safe: the flag is wrong | magenta | `hint: wrong flag` |
+| Nothing proven: the hidden, unflagged tile least likely to be a mine | amber | `hint: guess, 12% mine` |
+
+A new board's hint is its centre, since the first reveal is always safe. Hints
+are unlimited for now; the HUD counts those used on the current board.
 
 ## Developer tools
 
@@ -61,6 +80,7 @@ variables.
 | `MINESWEPT_BOARD=W,H,M` | Every board is W by H with M mines; invalid values warn and use 9,9,10 |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
+| `MINESWEPT_NO_GUESS=1` | Every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed |
 | `MINESWEPT_DIAG=1` | Logs fps and frame time, focus changes, click-to-screen latency |
 | `MINESWEPT_SCRIPT="..."` | Runs the steps below, then exits (exit code 1 on a bad step) |
 
@@ -70,7 +90,7 @@ Script steps are separated by spaces and each runs once animation is idle:
 |---|---|
 | `rX,Y` `fX,Y` `cX,Y` | Send a reveal, flag toggle or chord on tile (X,Y) directly |
 | `LX,Y` `RX,Y` `MX,Y` | Click tile (X,Y) with the left, right or middle button, through normal pointer handling |
-| `key:r` | Press the restart key |
+| `key:r` `key:h` | Press the restart or hint key |
 | `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag |
 | `hud` | Log the HUD and banner text |
 | `state` | Log whether the game is playing or over |
@@ -85,6 +105,114 @@ MINESWEPT_SEED=42 MINESWEPT_SCRIPT="L4,4 dump R0,0 hud state" cargo dev
 Scripted runs need a GPU and a window. Over Screen Sharing, vsync follows the
 screen-sharing frame rate (about 30 fps); use `MINESWEPT_PRESENT=novsync` there.
 
+## Simulation
+
+`mineswept-sim` plays boards without a window. Agents see only what a player
+sees and choose one action at a time; every game is reproducible from its board
+size, seed and agent.
+
+```
+cargo run --release -p mineswept-sim -- run --games 10000
+cargo run --release -p mineswept-sim -- run --agent solver --board 30,16,99
+cargo run --release -p mineswept-sim -- run --agent random --board 16,16,40 --seed 7
+cargo run --release -p mineswept-sim -- run --agent solver --board 30,16,99 --no-guess
+cargo run --release -p mineswept-sim -- play --seed 13804888775535289832 --out lost.replay
+cargo run --release -p mineswept-sim -- replay lost.replay
+```
+
+| Command | Does |
+|---|---|
+| `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
+| `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
+| `replay FILE` | plays a replay again and checks it ends as recorded |
+
+`--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
+from the game's seed, and the report adds how many were found and the attempts
+per board.
+
+Boards are `W,H,M` as for `MINESWEPT_BOARD`, default `9,9,10`. Invalid arguments
+exit with status 2 and a usage summary; a replay that doesn't match, or can't be
+read, exits with status 1.
+
+**Agents:**
+- `solver`: plays every tile the solver (`crates/solver`) proves safe, and
+  when nothing is proven, uncovers the tile least likely to hold a mine. Never
+  flags.
+- `rules` (default): plays whatever a single number proves (all its hidden
+  neighbours are mines, or all are safe), and guesses at random only when
+  nothing is proven. A baseline for the solver to beat.
+- `random`: reveals a random covered tile every turn. The floor.
+
+Measured win rates (release build, base seed 0; 10,000 games, or 1,000 on
+30,16,99):
+
+| Board | `solver` | `rules` |
+|---|---|---|
+| 9,9,10 | 95.8% (95% CI 95.4% to 96.2%), 0.1 guesses per game | 80.3% (79.5% to 81.1%), 0.8 guesses |
+| 16,16,40 | 86.3% (85.6% to 87.0%), 0.5 guesses | 48.6% (47.6% to 49.6%), 2.0 guesses |
+| 30,16,99 | 51.0% (47.9% to 54.1%), 2.6 guesses | 2.2% (1.5% to 3.3%), 4.2 guesses |
+
+Each action is marked deduced or guessed; a board's first reveal is always safe,
+so it never counts as a guess. A game that plays a refused action, or reaches
+four actions per tile, ends as abandoned.
+
+`run` reports wins, losses and abandoned games, the win rate with a 95% Wilson
+confidence interval, actions and guesses per game, the share of safe tiles
+uncovered when a game was lost, and the seeds of the first five losses (pass one
+to `play --seed` to look at it):
+
+```
+agent rules, board 9,9,10, 10000 games, base seed 0
+won          8029  80.3%  (95% CI 79.5% to 81.1%)
+lost         1971
+abandoned       0
+actions per game      25.3
+guesses per game       0.8
+uncovered at loss    70.0%
+first losses (game seeds): 13804888775535289832, 4211859015901796865, ...
+```
+
+**Replays** are plain text, one line per item:
+
+```
+mineswept-replay 1
+board 9,9,10
+seed 13804888775535289832
+agent rules
+reveal 1,8
+flag 8,0
+...
+result lost
+```
+
+The version line comes first, then `board`, `seed` and `agent`, then one action
+per line (`reveal X,Y`, `flag X,Y` toggles a flag, `chord X,Y`), then `result`
+(`won`, `lost` or `abandoned`). Blank lines and `#` comments are ignored, so a
+replay can be annotated by hand. Errors name the line at fault. A replay of a
+no-guess game records the board's actual seed, with a comment naming the base
+seed it was found from.
+
+### No-guess boards
+
+A board is no-guess when, from its first reveal, it can be won by uncovering
+only tiles the solver proves safe. Where mines go depends on the seed and the
+first tile revealed, so the generator (`mineswept_solver::find_no_guess`) takes
+a base seed and a first tile, and tries seeds in a fixed order: the base seed
+itself, then a sequence drawn from it, up to 1,000. The result is an ordinary
+seed, so a no-guess board plays and replays like any other.
+
+Measured in a release build, from 1,000 base seeds with a central first reveal:
+
+| Board | Attempts, mean / largest | Time per board, mean / largest |
+|---|---|---|
+| 9,9,10 | 1.10 / 4 | 0.05 ms / 0.2 ms |
+| 16,16,40 | 1.44 / 6 | 0.37 ms / 1.6 ms |
+| 30,16,99 | 6.44 / 40 | 7.68 ms / 53.0 ms |
+
+The `solver` agent wins every no-guess board, without a guess. In the game,
+`MINESWEPT_NO_GUESS=1` swaps each board at the player's first reveal, keeping
+any flags already placed. Player builds include the solver only for hints.
+
 ## Web build
 
 ```
@@ -96,7 +224,57 @@ python3 -m http.server --directory target/web 8000  # then open http://localhost
 
 The script checks the `wasm-bindgen-cli` version, builds with the size-tuned
 `web` profile and writes `index.html`, the JS glue and the `.wasm` (about
-27 MB, 7 MB gzipped) into `target/web/`.
+27 MB, 7 MB gzipped) into `target/web/`. The fat LTO in that profile takes a
+few minutes even when only the game's code changed.
+
+`./scripts/build-web.sh web-preview` builds with the `web-preview` profile
+instead, as CI does: no LTO, so it rebuilds in seconds, at about 43 MB (9 MB
+gzipped).
+
+## Continuous integration
+
+`scripts/ci.sh` runs the same checks as CI, cheapest first, and stops at the
+first failure with `FAILED: <check>`:
+
+| Check | Command |
+|---|---|
+| `fmt` | `cargo fmt --all --check` |
+| `clippy (player)` | `cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings` |
+| `clippy (dev)` | the same with `--features mineswept-app/dev` |
+| `test` | `cargo test --locked --profile ci --workspace --features mineswept-app/dev` |
+| `wasm check` | `cargo check --locked --profile ci --target wasm32-unknown-unknown -p mineswept-app` |
+
+The `ci` profile builds dependencies unoptimised and without debuginfo, which
+is several times faster from a cold cache than the dev profile (whose
+dependencies are optimised for smooth local play).
+
+| Mode | Runs |
+|---|---|
+| `scripts/ci.sh` | every check above |
+| `scripts/ci.sh lint` | `fmt`, `clippy (player)`, `clippy (dev)` |
+| `scripts/ci.sh test` | `test` |
+| `scripts/ci.sh web` | `scripts/build-web.sh web-preview` (see [Web build](#web-build)), then checks its output |
+
+Every build uses `Cargo.lock` as committed: if a manifest change needs a
+lockfile update, run a plain `cargo build` and commit the result.
+
+On GitHub, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the
+`lint`, `test` and `web` modes as three parallel jobs on pushes to `develop`,
+`main` and `release/**`, on pull requests into `develop` and `main`, and on
+manual runs. The web build stands in for the `wasm check`. A newer push cancels
+the older run. Pushes and manual runs save each job's build cache; pull requests
+restore the one saved by `develop`. With a warm cache a run takes a few
+minutes; after `Cargo.lock` or the pinned toolchain in `rust-toolchain.toml` changes, the first run
+rebuilds every dependency and takes longer.
+
+The `web` job's output is attached to each run as the `mineswept-web` artifact
+(kept 14 days): download it from the run's summary page, unzip it and serve it
+as in [Web build](#web-build). It's the quick `web-preview` build, not the
+size-tuned one.
+
+To change the scripts or the workflow, lint them with
+`shellcheck scripts/*.sh` and `actionlint` (`brew install shellcheck actionlint`).
+Third-party actions are pinned to commit SHAs, with the release tag in a comment.
 
 ## Workflow
 
@@ -105,3 +283,5 @@ The script checks the `wasm-bindgen-cli` version, builds with the size-tuned
 - **Branching:** git-flow. Work happens on `feature/<change-name>` branches off
   `develop`; releases are cut on `release/x.y.z`, merged to `main` and tagged.
 - **Versioning:** [semver](https://semver.org/), `0.x` until the save format is stable.
+  `develop` carries the next release's version with a `-dev` suffix (now `0.2.0-dev`);
+  the release branch drops the suffix.
