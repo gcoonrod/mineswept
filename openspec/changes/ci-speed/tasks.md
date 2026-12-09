@@ -20,8 +20,11 @@
 
 ## 5. Hosted verification
 
-- [ ] 5.1 Push `feature/ci-speed` and run the workflow manually on it twice; verify the second, warm run finishes every job within 5 minutes, and record the cold and warm times in this task
-- [ ] 5.2 Open a pull request from `feature/ci-speed` into `develop`; verify all three jobs pass and the `mineswept-web` artifact is produced
+- [x] 5.1 Push `feature/ci-speed` and run the workflow manually on it twice; verify the second, warm run finishes every job within 5 minutes, and record the cold and warm times in this task
+  - Cold, when the dependencies are built from scratch (run 48189116547): lint 2:17, test 3:17, web 6:59.
+  - Warm (run 48192285261): lint 0:23, test 0:34, web 0:42. The whole run took 42s; before this change it took 23 minutes.
+  - The first warm attempt rebuilt the web job anyway. Its cache key `web` already held `develop`'s `web`-profile artifacts, so the key was renamed to `web-preview` (see design).
+- [x] 5.2 Open a pull request from `feature/ci-speed` into `develop`; verify all three jobs pass and the `mineswept-web` artifact is produced
 
 ## Workflow follow-up
 
