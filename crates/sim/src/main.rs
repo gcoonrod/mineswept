@@ -11,8 +11,8 @@ use mineswept_sim::{AgentKind, Replay, board_spec, parse_board, play, run_batch}
 
 const USAGE: &str = "\
 usage:
-  mineswept-sim run    [--agent rules|random] [--board W,H,M] [--games N] [--seed S]
-  mineswept-sim play   [--agent rules|random] [--board W,H,M] --seed S [--out FILE]
+  mineswept-sim run    [--agent rules|random|solver] [--board W,H,M] [--games N] [--seed S]
+  mineswept-sim play   [--agent rules|random|solver] [--board W,H,M] --seed S [--out FILE]
   mineswept-sim replay FILE
 
   run     play N seeded games (default 1000, base seed 0) and print statistics

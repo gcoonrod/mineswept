@@ -243,6 +243,19 @@ mod tests {
         );
     }
 
+    /// Solver agent beats rules over the same 1,000 boards.
+    #[test]
+    fn solver_agent_beats_rules() {
+        let rules = run_batch(AgentKind::Rules, SMALL, 1000, 0).unwrap();
+        let solver = run_batch(AgentKind::Solver, SMALL, 1000, 0).unwrap();
+        assert!(
+            solver.win_rate() > rules.win_rate(),
+            "solver {} vs rules {}",
+            solver.win_rate(),
+            rules.win_rate()
+        );
+    }
+
     #[test]
     fn report_text() {
         let text = run_batch(AgentKind::Rules, SMALL, 50, 1)

@@ -22,6 +22,7 @@ rust-toolchain.toml pinned toolchain (Rust 1.100.1), with the wasm target
 crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
+  solver/           mineswept-solver: proofs and mine chances from a player's view
   sim/              mineswept-sim: headless play by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
@@ -29,7 +30,7 @@ scripts/
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
-engine (`core` and `sim` now; `run` and `meta` later). Only the frontend crate (`app`)
+engine (`core`, `solver` and `sim` now; `run` and `meta` later). Only the frontend crate (`app`)
 depends on Bevy. Frontends drive the rules with actions and render the events
 they return.
 
@@ -96,6 +97,7 @@ size, seed and agent.
 
 ```
 cargo run --release -p mineswept-sim -- run --games 10000
+cargo run --release -p mineswept-sim -- run --agent solver --board 30,16,99
 cargo run --release -p mineswept-sim -- run --agent random --board 16,16,40 --seed 7
 cargo run --release -p mineswept-sim -- play --seed 13804888775535289832 --out lost.replay
 cargo run --release -p mineswept-sim -- replay lost.replay
@@ -112,10 +114,22 @@ exit with status 2 and a usage summary; a replay that doesn't match, or can't be
 read, exits with status 1.
 
 **Agents:**
+- `solver`: plays every tile the solver (`crates/solver`) proves safe, and
+  when nothing is proven, uncovers the tile least likely to hold a mine. Never
+  flags.
 - `rules` (default): plays whatever a single number proves (all its hidden
   neighbours are mines, or all are safe), and guesses at random only when
   nothing is proven. A baseline for the solver to beat.
 - `random`: reveals a random covered tile every turn. The floor.
+
+Measured win rates (release build, base seed 0; 10,000 games, or 1,000 on
+30,16,99):
+
+| Board | `solver` | `rules` |
+|---|---|---|
+| 9,9,10 | 95.8% (95% CI 95.4% to 96.2%), 0.1 guesses per game | 80.3% (79.5% to 81.1%), 0.8 guesses |
+| 16,16,40 | 86.3% (85.6% to 87.0%), 0.5 guesses | 48.6% (47.6% to 49.6%), 2.0 guesses |
+| 30,16,99 | 51.0% (47.9% to 54.1%), 2.6 guesses | 2.2% (1.5% to 3.3%), 4.2 guesses |
 
 Each action is marked deduced or guessed; a board's first reveal is always safe,
 so it never counts as a guess. A game that plays a refused action, or reaches
