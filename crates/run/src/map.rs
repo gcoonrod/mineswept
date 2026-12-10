@@ -57,6 +57,8 @@ pub enum RoomKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Map {
     elites: [[bool; MAP_WIDTH]; FLOOR_COUNT],
+    /// Whether each room scouts the room to its left (else to its right).
+    scouts_left: [[bool; MAP_WIDTH]; FLOOR_COUNT],
 }
 
 impl Map {
@@ -65,6 +67,9 @@ impl Map {
     /// The first floor has no elites; every later floor has 1 or 2, with even
     /// odds, in uniformly chosen columns. [`elite_chances`](crate::elite_chances)
     /// restates these rules: change both together.
+    ///
+    /// Each room also gets a scout side, drawn after every elite so that the
+    /// elites of a seed never move: see [`Map::scouted`].
     #[must_use]
     #[expect(
         clippy::missing_panics_doc,
@@ -83,13 +88,54 @@ impl Map {
                 row[column] = true;
             }
         }
-        Self { elites }
+        // Then one scout draw per room, floor by floor, column by column; an
+        // edge room's draw is made and then overridden, so the count is fixed.
+        let mut scouts_left = [[false; MAP_WIDTH]; FLOOR_COUNT];
+        for row in &mut scouts_left {
+            for (column, left) in row.iter_mut().enumerate() {
+                let drawn = rng.below(2) == 0;
+                *left = match column {
+                    0 => false,
+                    c if c == MAP_WIDTH - 1 => true,
+                    _ => drawn,
+                };
+            }
+        }
+        Self {
+            elites,
+            scouts_left,
+        }
     }
 
-    /// A map with elites exactly where `elites` says, for tests.
+    /// A map with elites exactly where `elites` says, every room scouting
+    /// inward from the edges and otherwise right, for tests.
     #[cfg(test)]
-    pub(crate) const fn from_elites(elites: [[bool; MAP_WIDTH]; FLOOR_COUNT]) -> Self {
-        Self { elites }
+    pub(crate) fn from_elites(elites: [[bool; MAP_WIDTH]; FLOOR_COUNT]) -> Self {
+        let mut scouts_left = [[false; MAP_WIDTH]; FLOOR_COUNT];
+        for row in &mut scouts_left {
+            row[MAP_WIDTH - 1] = true;
+        }
+        Self {
+            elites,
+            scouts_left,
+        }
+    }
+
+    /// The room `pos` scouts: its neighbour on the same floor, to the left or
+    /// right as the seed decided. Rooms at the edges scout inward. Entering
+    /// `pos` reveals that room's danger number, but not its kind.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pos` is off the map.
+    #[must_use]
+    pub fn scouted(&self, pos: MapPos) -> MapPos {
+        assert!(pos.on_map(), "{pos:?} is off the map");
+        if self.scouts_left[pos.floor][pos.column] {
+            MapPos::new(pos.floor, pos.column - 1)
+        } else {
+            MapPos::new(pos.floor, pos.column + 1)
+        }
     }
 
     /// The kind of room at `pos`.

@@ -38,7 +38,9 @@ fn layouts(floor: usize) -> Vec<(Layout, u64)> {
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     pos: MapPos,
-    elite: bool,
+    /// Whether it is an elite: known for rooms entered, not for rooms only
+    /// scouted.
+    elite: Option<bool>,
     danger: u8,
 }
 
@@ -69,7 +71,10 @@ fn chances(seen: &[Seen], current_floor: usize) -> Vec<f64> {
     let kinds_fit = |floor: usize, layout: Layout| {
         seen.iter()
             .filter(|room| room.pos.floor == floor)
-            .all(|room| is_elite(layout, room.pos.column) == room.elite)
+            .all(|room| {
+                room.elite
+                    .is_none_or(|elite| is_elite(layout, room.pos.column) == elite)
+            })
     };
     // States: (layout of the floor below, layout of this floor) -> weight.
     // Floor 0 has nothing below it, which reads as no elites.
@@ -120,7 +125,8 @@ fn chances(seen: &[Seen], current_floor: usize) -> Vec<f64> {
 
 /// For each column of the floor after the current room's, its chance of
 /// being an elite, from what the player can see of the map: the kinds and
-/// danger numbers of the rooms entered, and how maps are generated. Empty
+/// danger numbers of the rooms entered, the danger numbers of the rooms they
+/// scouted, and how maps are generated. Empty
 /// on the last floor.
 ///
 /// ```
@@ -139,12 +145,18 @@ pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
     for floor in 0..map.floors() {
         for column in 0..map.width() {
             let pos = MapPos::new(floor, column);
-            if let MapTile::Entered { kind, danger } = map.tile(pos) {
-                seen.push(Seen {
+            match map.tile(pos) {
+                MapTile::Entered { kind, danger } => seen.push(Seen {
                     pos,
-                    elite: kind == RoomKind::Elite,
+                    elite: Some(kind == RoomKind::Elite),
                     danger,
-                });
+                }),
+                MapTile::Scouted { danger } => seen.push(Seen {
+                    pos,
+                    elite: None,
+                    danger,
+                }),
+                MapTile::Fogged => {}
             }
         }
     }
@@ -162,14 +174,25 @@ mod tests {
     /// elite in each column of floor `top`.
     fn counted(map: &Map, path: &[MapPos]) -> Vec<f64> {
         let top = path.last().unwrap().floor + 1;
-        let seen: Vec<Seen> = path
+        let mut seen: Vec<Seen> = path
             .iter()
             .map(|&pos| Seen {
                 pos,
-                elite: map.kind(pos) == RoomKind::Elite,
+                elite: Some(map.kind(pos) == RoomKind::Elite),
                 danger: map.danger(pos),
             })
             .collect();
+        // Each room entered scouts one neighbour: its number, not its kind.
+        for &pos in path {
+            let scouted = map.scouted(pos);
+            if !path.contains(&scouted) {
+                seen.push(Seen {
+                    pos: scouted,
+                    elite: None,
+                    danger: map.danger(scouted),
+                });
+            }
+        }
         let mut combos: Vec<(Vec<Layout>, u64)> = vec![(vec![0], 1)];
         for floor in 1..=top {
             combos = combos
@@ -190,7 +213,8 @@ mod tests {
             let fits = seen.iter().all(|room| {
                 let f = room.pos.floor;
                 let below = if f == 0 { 0 } else { at(f - 1) };
-                is_elite(at(f), room.pos.column) == room.elite
+                room.elite
+                    .is_none_or(|elite| is_elite(at(f), room.pos.column) == elite)
                     && danger(below, at(f), at(f + 1), room.pos.column) == room.danger
             });
             if fits {

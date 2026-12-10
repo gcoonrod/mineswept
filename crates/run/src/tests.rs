@@ -557,6 +557,10 @@ fn the_map_is_fogged() {
                         kind: map.kind(at),
                         danger: map.danger(at),
                     }
+                } else if entered.iter().any(|&room| map.scouted(room) == at) {
+                    MapTile::Scouted {
+                        danger: map.danger(at),
+                    }
                 } else {
                     MapTile::Fogged
                 };
@@ -577,6 +581,35 @@ fn the_map_is_fogged() {
         run.view().map().tile(MapPos::new(FLOOR_COUNT, 0)),
         MapTile::Fogged
     );
+}
+
+/// Entering a room scouts one neighbour on its floor: its danger number
+/// shows and its kind does not; a scouted room that is also entered reads
+/// as entered.
+#[test]
+fn entering_scouts_a_neighbour() {
+    for seed in 0..20 {
+        let map = Map::generate(seed);
+        let mut run = Run::new(seed);
+        let scouted = map.scouted(start());
+        assert_eq!(scouted.floor, 0);
+        assert_eq!(scouted.column.abs_diff(start().column), 1);
+        assert_eq!(
+            run.view().map().tile(scouted),
+            MapTile::Scouted {
+                danger: map.danger(scouted)
+            },
+            "seed {seed}"
+        );
+        let other = MapPos::new(0, 2 * start().column - scouted.column);
+        assert_eq!(run.view().map().tile(other), MapTile::Fogged);
+
+        run.path.push(scouted);
+        assert!(matches!(
+            run.view().map().tile(scouted),
+            MapTile::Entered { .. }
+        ));
+    }
 }
 
 mod map {
@@ -677,9 +710,61 @@ mod map {
 
     const PINNED_ELITES: [&[usize]; FLOOR_COUNT] = [&[], &[2], &[0, 2], &[0, 3], &[2], &[3, 4]];
 
+    /// For seed 0, the column each room scouts, floor by floor.
+    const PINNED_SCOUTS: [[usize; MAP_WIDTH]; FLOOR_COUNT] = [
+        [1, 0, 3, 4, 3],
+        [1, 2, 1, 4, 3],
+        [1, 2, 3, 2, 3],
+        [1, 0, 3, 4, 3],
+        [1, 2, 3, 2, 3],
+        [1, 0, 3, 2, 3],
+    ];
+
+    fn scouts_of(map: &Map) -> [[usize; MAP_WIDTH]; FLOOR_COUNT] {
+        core::array::from_fn(|floor| {
+            core::array::from_fn(|column| map.scouted(MapPos::new(floor, column)).column)
+        })
+    }
+
+    #[test]
+    fn scouts_are_pinned() {
+        assert_eq!(scouts_of(&Map::generate(0)), PINNED_SCOUTS);
+    }
+
+    #[test]
+    fn scouts_are_neighbours_and_edges_scout_inward() {
+        let (mut left, mut right) = (0, 0);
+        for seed in 0..200 {
+            let map = Map::generate(seed);
+            assert_eq!(map, Map::generate(seed));
+            for floor in 0..FLOOR_COUNT {
+                assert_eq!(map.scouted(MapPos::new(floor, 0)).column, 1);
+                assert_eq!(
+                    map.scouted(MapPos::new(floor, MAP_WIDTH - 1)).column,
+                    MAP_WIDTH - 2
+                );
+                for column in 1..MAP_WIDTH - 1 {
+                    let scouted = map.scouted(MapPos::new(floor, column));
+                    assert_eq!(scouted.floor, floor);
+                    if scouted.column + 1 == column {
+                        left += 1;
+                    } else {
+                        assert_eq!(scouted.column, column + 1);
+                        right += 1;
+                    }
+                }
+            }
+        }
+        // 200 maps × 6 floors × 3 middle rooms, about half each way.
+        assert!(
+            (1_600..2_000).contains(&left) && left + right == 3_600,
+            "{left} {right}"
+        );
+    }
+
     #[test]
     fn elite_configs() {
-        let expected = [(10, 13), (12, 16), (23, 30), (41, 54), (47, 62), (99, 132)];
+        let expected = [(10, 13), (13, 17), (26, 34), (47, 62), (52, 69), (99, 132)];
         for (floor, (ordinary, elite)) in expected.into_iter().enumerate() {
             let (o, e) = (FLOORS[floor], elite_config(floor));
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");
