@@ -1,12 +1,13 @@
 //! Developer tools, compiled only with the `dev` feature. Every `MINESWEPT_*`
 //! environment variable is read here, so player builds ignore them all.
 //!
-//! - `MINESWEPT_SEED=N`: seed of the first board
-//! - `MINESWEPT_BOARD=W,H,M`: size and mine count of every board
+//! - `MINESWEPT_SEED=N`: seed of the first run (or single board)
+//! - `MINESWEPT_BOARD=W,H,M`: play single boards of this size instead of runs
 //! - `MINESWEPT_PRESENT=vsync|novsync|fifo|immediate|mailbox`: frame presentation
 //! - `MINESWEPT_FPS_CAP=N`: frame-rate cap when vsync is off (default 120)
-//! - `MINESWEPT_NO_GUESS=1`: every board is swapped, at its first reveal,
-//!   for one that can be won without guessing (see [`no_guess`])
+//! - `MINESWEPT_NO_GUESS=1`: with single boards, every board is swapped, at
+//!   its first reveal, for one that can be won without guessing (see
+//!   [`no_guess`]); runs ignore it
 //! - `MINESWEPT_DIAG=1`: frame-rate, focus and click-latency logging
 //! - `MINESWEPT_SCRIPT="..."`: a scripted run (see [`script`])
 
@@ -20,7 +21,7 @@ use bevy::prelude::*;
 use bevy::window::PresentMode;
 use mineswept_core::BoardConfig;
 
-use crate::config::{DEFAULT_BOARD, Settings};
+use crate::config::Settings;
 
 /// The developer tools, built from the environment.
 pub struct DevPlugin {
@@ -33,9 +34,15 @@ pub struct DevPlugin {
 impl DevPlugin {
     /// Reads `MINESWEPT_SEED`, `MINESWEPT_BOARD` and `MINESWEPT_PRESENT` into
     /// `settings`, and `MINESWEPT_NO_GUESS` into the plugin. Invalid values
-    /// keep the default and are reported as warnings when the plugin is
-    /// added.
+    /// keep the default (an invalid board keeps runs) and are reported as
+    /// warnings when the plugin is added; so is the no-guess setting in a
+    /// run, which is ignored.
     pub fn from_env(settings: &mut Settings) -> Self {
+        Self::from_vars(settings, var)
+    }
+
+    /// [`Self::from_env`], reading variables through `var`.
+    fn from_vars(settings: &mut Settings, var: impl Fn(&str) -> Option<String>) -> Self {
         let mut warnings = Vec::new();
         if let Some(value) = var("MINESWEPT_SEED") {
             match value.trim().parse() {
@@ -47,10 +54,9 @@ impl DevPlugin {
         }
         if let Some(value) = var("MINESWEPT_BOARD") {
             match parse_board(&value) {
-                Ok(board) => settings.board = board,
+                Ok(board) => settings.single_board = Some(board),
                 Err(problem) => warnings.push(format!(
-                    "MINESWEPT_BOARD={value:?}: {problem}; using {}x{} with {} mines",
-                    DEFAULT_BOARD.width, DEFAULT_BOARD.height, DEFAULT_BOARD.mines
+                    "MINESWEPT_BOARD={value:?}: {problem}; playing a run"
                 )),
             }
         }
@@ -70,6 +76,14 @@ impl DevPlugin {
                     "MINESWEPT_NO_GUESS={value:?} is not 1 or 0; boards are ordinary"
                 )),
             }
+        }
+        if no_guess && settings.single_board.is_none() {
+            warnings.push(
+                "MINESWEPT_NO_GUESS applies to single boards (MINESWEPT_BOARD) only; \
+                 the run's boards are ordinary"
+                    .into(),
+            );
+            no_guess = false;
         }
         Self {
             warnings,
@@ -188,5 +202,55 @@ mod tests {
         );
         assert_eq!(parse_present_mode("mailbox"), Some(PresentMode::Mailbox));
         assert_eq!(parse_present_mode("fast"), None);
+    }
+
+    /// The settings and plugin from these variables only.
+    fn from(vars: &[(&str, &str)]) -> (Settings, DevPlugin) {
+        let mut settings = Settings::default();
+        let plugin = DevPlugin::from_vars(&mut settings, |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        });
+        (settings, plugin)
+    }
+
+    #[test]
+    fn runs_by_default() {
+        let (settings, plugin) = from(&[("MINESWEPT_SEED", "42")]);
+        assert_eq!((settings.single_board, settings.first_seed), (None, 42));
+        assert_eq!(plugin.warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn board_selects_single_boards() {
+        let (settings, plugin) = from(&[("MINESWEPT_BOARD", "3,3,8")]);
+        assert_eq!(settings.single_board, Some(BoardConfig::new(3, 3, 8)));
+        assert_eq!(plugin.warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn invalid_board_keeps_runs() {
+        let (settings, plugin) = from(&[("MINESWEPT_BOARD", "1,1,5")]);
+        assert_eq!(settings.single_board, None);
+        assert!(
+            plugin.warnings[0].contains("playing a run"),
+            "{:?}",
+            plugin.warnings
+        );
+    }
+
+    #[test]
+    fn no_guess_needs_single_boards() {
+        let (_, plugin) = from(&[("MINESWEPT_NO_GUESS", "1")]);
+        assert!(!plugin.no_guess);
+        assert!(
+            plugin.warnings[0].contains("single boards"),
+            "{:?}",
+            plugin.warnings
+        );
+        let (_, plugin) = from(&[("MINESWEPT_NO_GUESS", "1"), ("MINESWEPT_BOARD", "9,9,10")]);
+        assert!(plugin.no_guess);
+        assert_eq!(plugin.warnings, Vec::<String>::new());
     }
 }

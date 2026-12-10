@@ -1,5 +1,6 @@
-//! Plays the board's events back over time, so changes read as a sequence
-//! (a flood fill ripples outward instead of appearing at once).
+//! Plays the run's events back over time, so changes read as a sequence
+//! (a flood fill ripples outward instead of appearing at once), and moves
+//! between the board, the map and the end of the run as they play.
 
 use std::collections::VecDeque;
 
@@ -7,7 +8,9 @@ use bevy::diagnostic::FrameCount;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use mineswept_core::{GameEvent, Pos};
+use mineswept_run::RunEvent;
 
+use crate::game::Game;
 use crate::view::{self, Shown, Tile, TileIndex};
 use crate::{AppState, ClickLatency, Outcome};
 
@@ -17,11 +20,13 @@ const BATCH_SECONDS: f32 = 0.35;
 const MAX_INTERVAL: f32 = 0.03;
 /// Length of the scale "pop" when a tile changes.
 const POP_SECONDS: f32 = 0.14;
+/// How long a cleared room stays on screen before the map is shown.
+pub const ROOM_PAUSE_SECONDS: f32 = 0.6;
 
-/// Events returned by the board, waiting to be shown.
+/// Events returned by the run, waiting to be shown.
 #[derive(Resource, Debug, Default)]
 pub struct EventQueue {
-    events: VecDeque<GameEvent>,
+    events: VecDeque<RunEvent>,
     /// Seconds between consecutive events.
     interval: f32,
     /// Seconds accumulated towards the next event.
@@ -32,7 +37,7 @@ impl EventQueue {
     /// Queues one action's events after any still playing, and re-paces the
     /// queue so it drains within about [`BATCH_SECONDS`]. If nothing was
     /// playing, the first event is due on the next step.
-    pub fn push_batch(&mut self, events: impl IntoIterator<Item = GameEvent>) {
+    pub fn push_batch(&mut self, events: impl IntoIterator<Item = RunEvent>) {
         let was_idle = self.events.is_empty();
         self.events.extend(events);
         #[allow(clippy::cast_precision_loss)] // queue lengths are small
@@ -45,7 +50,7 @@ impl EventQueue {
 
     /// Advances time by `delta` seconds and returns the events due now, in
     /// order.
-    pub fn due(&mut self, delta: f32) -> Vec<GameEvent> {
+    pub fn due(&mut self, delta: f32) -> Vec<RunEvent> {
         if self.events.is_empty() {
             self.elapsed = 0.0;
             return Vec::new();
@@ -78,13 +83,47 @@ impl EventQueue {
     }
 }
 
+/// The pause on a cleared room before the map is shown; `None` when not
+/// pausing.
+#[derive(Resource, Debug, Default)]
+pub struct RoomPause(pub Option<Timer>);
+
 /// A short scale animation when a tile changes.
 #[derive(Component)]
 struct Pop(Timer);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<EventQueue>()
-        .add_systems(Update, (play_events, animate_pops).chain());
+        .init_resource::<RoomPause>()
+        .add_systems(Update, (play_events, end_room_pause, animate_pops).chain())
+        .add_systems(OnEnter(AppState::Map), despawn_board);
+}
+
+/// What playing one event asks of the screen flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// Nothing beyond drawing.
+    Stay,
+    /// Pause on the cleared room, then show the map.
+    PauseThenMap,
+    /// The run or board is over: `true` for a win.
+    End(bool),
+    /// A new room was entered: show its board.
+    EnterRoom,
+}
+
+/// How an event moves the screen flow. On a single board, `GameWon` and
+/// `GameLost` end the game; in a run, the run's own events do.
+fn flow(event: &RunEvent, in_run: bool) -> Flow {
+    match event {
+        RunEvent::Board(GameEvent::GameWon) if !in_run => Flow::End(true),
+        RunEvent::Board(GameEvent::GameLost { .. }) if !in_run => Flow::End(false),
+        RunEvent::RoomCleared { .. } => Flow::PauseThenMap,
+        RunEvent::RunWon => Flow::End(true),
+        RunEvent::RunLost => Flow::End(false),
+        RunEvent::RoomEntered { .. } => Flow::EnterRoom,
+        _ => Flow::Stay,
+    }
 }
 
 /// Writes played events onto tile entities.
@@ -125,7 +164,9 @@ fn play_events(
     time: Res<Time>,
     real_time: Res<Time<Real>>,
     frame_count: Res<FrameCount>,
+    game: Res<Game>,
     mut queue: ResMut<EventQueue>,
+    mut pause: ResMut<RoomPause>,
     mut latency: ResMut<ClickLatency>,
     mut tiles: TileWriter,
     mut outcome: ResMut<Outcome>,
@@ -141,7 +182,20 @@ fn play_events(
             frame_count.0.wrapping_sub(clicked_frame),
         ));
     }
+    let in_run = game.run_view().is_some();
     for event in due {
+        let flow = flow(&event, in_run);
+        if flow == Flow::EnterRoom {
+            // Choices are only made on the map, so the run's board is
+            // already this room's.
+            view::spawn_board(&mut tiles.commands, game.board_view());
+        }
+        if let Some(state) = follow(flow, &mut pause, &mut outcome) {
+            next_state.set(state);
+        }
+        let RunEvent::Board(event) = event else {
+            continue;
+        };
         match event {
             GameEvent::TileRevealed { pos, value } => {
                 let text = if value == 0 {
@@ -174,16 +228,50 @@ fn play_events(
                 for pos in wrong_flags {
                     tiles.show(pos, Shown::Final, view::WRONG_FLAG, "X", Color::BLACK);
                 }
-                outcome.0 = Some(false);
-                next_state.set(AppState::GameOver);
-            }
-            GameEvent::GameWon => {
-                outcome.0 = Some(true);
-                next_state.set(AppState::GameOver);
             }
             // GameEvent is non-exhaustive: kinds this view does not know are skipped.
             _ => {}
         }
+    }
+}
+
+/// Applies `flow` to the pause and the outcome, and returns the state to
+/// switch to, if any.
+fn follow(flow: Flow, pause: &mut RoomPause, outcome: &mut Outcome) -> Option<AppState> {
+    match flow {
+        Flow::Stay => None,
+        Flow::PauseThenMap => {
+            pause.0 = Some(Timer::from_seconds(ROOM_PAUSE_SECONDS, TimerMode::Once));
+            None
+        }
+        Flow::End(won) => {
+            pause.0 = None;
+            outcome.0 = Some(won);
+            Some(AppState::GameOver)
+        }
+        Flow::EnterRoom => Some(AppState::Playing),
+    }
+}
+
+/// Shows the map once a cleared room's pause is over.
+fn end_room_pause(
+    time: Res<Time>,
+    mut pause: ResMut<RoomPause>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    let Some(timer) = &mut pause.0 else {
+        return;
+    };
+    if timer.tick(time.delta()).is_finished() {
+        pause.0 = None;
+        next_state.set(AppState::Map);
+    }
+}
+
+/// The cleared board is never shown again once the map is up.
+fn despawn_board(mut commands: Commands, tiles: Query<Entity, With<Tile>>) {
+    for tile in &tiles {
+        commands.entity(tile).despawn();
     }
 }
 
@@ -209,18 +297,18 @@ fn animate_pops(
 mod tests {
     use super::*;
 
-    fn flag(x: u16) -> GameEvent {
-        GameEvent::FlagChanged {
+    fn flag(x: u16) -> RunEvent {
+        RunEvent::Board(GameEvent::FlagChanged {
             pos: Pos::new(x, 0),
             flagged: true,
-        }
+        })
     }
 
-    fn reveal(x: u16) -> GameEvent {
-        GameEvent::TileRevealed {
+    fn reveal(x: u16) -> RunEvent {
+        RunEvent::Board(GameEvent::TileRevealed {
             pos: Pos::new(x, 0),
             value: 0,
-        }
+        })
     }
 
     #[test]
@@ -283,7 +371,7 @@ mod tests {
         while !queue.is_idle() {
             played.extend(queue.due(1.0 / 60.0));
         }
-        let mut expected: Vec<GameEvent> = (0..5).map(reveal).collect();
+        let mut expected: Vec<RunEvent> = (0..5).map(reveal).collect();
         expected.push(flag(9));
         assert_eq!(played, expected);
     }
@@ -295,5 +383,67 @@ mod tests {
         queue.clear();
         assert!(queue.is_idle());
         assert_eq!(queue.due(1.0), Vec::new());
+    }
+
+    #[test]
+    fn single_boards_end_on_their_own_events() {
+        let won = RunEvent::Board(GameEvent::GameWon);
+        assert_eq!(flow(&won, false), Flow::End(true));
+        assert_eq!(flow(&won, true), Flow::Stay, "a run's room clears instead");
+        let lost = RunEvent::Board(GameEvent::GameLost {
+            mines: vec![],
+            wrong_flags: vec![],
+        });
+        assert_eq!(flow(&lost, false), Flow::End(false));
+        assert_eq!(flow(&flag(0), true), Flow::Stay);
+    }
+
+    #[test]
+    fn runs_flow_through_rooms_and_the_map() {
+        let room = mineswept_run::MapPos::new(0, 2);
+        assert_eq!(
+            flow(&RunEvent::RoomCleared { room }, true),
+            Flow::PauseThenMap
+        );
+        assert_eq!(flow(&RunEvent::RunWon, true), Flow::End(true));
+        assert_eq!(flow(&RunEvent::RunLost, true), Flow::End(false));
+        assert_eq!(flow(&RunEvent::HealthLost { health: 2 }, true), Flow::Stay);
+        let entered = RunEvent::RoomEntered {
+            room,
+            kind: mineswept_run::RoomKind::Ordinary,
+            danger: 1,
+            config: mineswept_core::BoardConfig::new(9, 9, 12),
+            seed: 1,
+        };
+        assert_eq!(flow(&entered, true), Flow::EnterRoom);
+    }
+
+    /// The last room's clear and the run's win come in one batch: the run
+    /// ends, and the pause the clear started never shows the map.
+    #[test]
+    fn a_won_run_cancels_the_room_pause() {
+        let room = mineswept_run::MapPos::new(5, 2);
+        let (mut pause, mut outcome) = (RoomPause::default(), Outcome::default());
+        let states: Vec<Option<AppState>> = [RunEvent::RoomCleared { room }, RunEvent::RunWon]
+            .iter()
+            .map(|event| follow(flow(event, true), &mut pause, &mut outcome))
+            .collect();
+        assert_eq!(states, [None, Some(AppState::GameOver)]);
+        assert!(pause.0.is_none());
+        assert_eq!(outcome.0, Some(true));
+    }
+
+    #[test]
+    fn a_cleared_room_pauses() {
+        let room = mineswept_run::MapPos::new(0, 2);
+        let (mut pause, mut outcome) = (RoomPause::default(), Outcome::default());
+        let state = follow(
+            flow(&RunEvent::RoomCleared { room }, true),
+            &mut pause,
+            &mut outcome,
+        );
+        assert_eq!(state, None);
+        assert!(pause.0.is_some());
+        assert_eq!(outcome.0, None);
     }
 }

@@ -1,7 +1,7 @@
 //! Tile entities: a view of the board, changed only by played events.
 
 use bevy::prelude::*;
-use mineswept_core::{Board, Pos};
+use mineswept_core::{BoardView, Pos};
 
 use crate::camera::FitArea;
 
@@ -59,8 +59,7 @@ pub fn plugin(app: &mut App) {
 
 /// Spawns one hidden tile per board position, centred on the world origin,
 /// and asks the camera to fit the board.
-pub fn spawn_board(commands: &mut Commands, board: &Board) {
-    let view = board.view();
+pub fn spawn_board(commands: &mut Commands, view: BoardView<'_>) {
     let step = TILE_SIZE + GAP;
     let origin = Vec2::new(
         -(f32::from(view.width()) - 1.0) * step / 2.0,

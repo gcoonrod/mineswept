@@ -5,8 +5,9 @@
 use bevy::prelude::*;
 use mineswept_solver::{Hint, HintKind, hint};
 
+use crate::game::Game;
 use crate::view::{GAP, TILE_SIZE, TileIndex};
-use crate::{AppState, Game, NewGame, PlayerAction, apply_actions, start_new_game};
+use crate::{AppState, NewGame, PlayerAction, apply_actions, start_new_game};
 
 /// Frame colour for a proven-safe tile.
 pub const HINT_SAFE: Color = Color::srgb(0.35, 0.8, 0.45);
@@ -15,12 +16,13 @@ pub const HINT_WRONG_FLAG: Color = Color::srgb(0.85, 0.35, 0.75);
 /// Frame colour for the safest guess.
 pub const HINT_GUESS: Color = Color::srgb(0.95, 0.75, 0.25);
 
-/// The hint on screen, and how many hints the current board has used.
+/// The hint on screen, and how many hints the current run (or single board)
+/// has used.
 #[derive(Resource, Debug, Default)]
 pub struct Hints {
-    /// Shown until the next action or a new board.
+    /// Shown until the next action, a new room or a new run.
     pub shown: Option<Hint>,
-    /// Hints given on the current board.
+    /// Hints given in the current run, or on the current single board.
     pub used: u32,
 }
 
@@ -31,6 +33,10 @@ struct HintFrame;
 pub fn plugin(app: &mut App) {
     app.init_resource::<Hints>()
         .add_systems(Startup, spawn_frame)
+        .add_systems(OnExit(AppState::Playing), |mut hints: ResMut<Hints>| {
+            // Leaving the board (for the map or the end) ends its hint.
+            hints.shown = None;
+        })
         .add_systems(
             Update,
             (
@@ -61,7 +67,7 @@ pub fn hint_on_key(keys: Res<ButtonInput<KeyCode>>, game: Res<Game>, mut hints: 
     if !keys.just_pressed(KeyCode::KeyH) {
         return;
     }
-    let Some(next) = hint(game.board.view()) else {
+    let Some(next) = hint(game.board_view()) else {
         return;
     };
     if hints.shown != Some(next) {
