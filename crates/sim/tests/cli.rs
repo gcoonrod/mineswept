@@ -260,5 +260,12 @@ fn runs_spend_hints() {
         .parse()
         .unwrap();
     assert!(used > 0.0, "{out}");
-    assert!(out.contains("gold per run"), "{out}");
+    for line in [
+        "gold earned per run",
+        "gold spent per run",
+        "charges bought per run",
+        "healing bought per run",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
 }

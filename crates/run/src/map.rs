@@ -3,8 +3,9 @@
 //! A run visits one room on each floor. From a room the player moves to one
 //! of the rooms touching it on the next floor ([`Map::reachable`]). Each room
 //! has a danger number ([`Map::danger`]): how many of its neighbours are
-//! elites, like a minesweeper number. The player sees a room's kind and
-//! danger number only once they have entered it; see
+//! elites, like a minesweeper number. Floors 2 to 5 each have one shop
+//! ([`Map::shop`]). The player sees a room's kind and danger number only
+//! once they have entered it, and a shop once it is in sight; see
 //! [`MapView`](crate::MapView).
 
 use mineswept_core::{BoardConfig, GameRng};
@@ -50,6 +51,14 @@ pub enum RoomKind {
     Ordinary,
     /// A harder board of the same size: see [`elite_config`].
     Elite,
+    /// The floor's ordinary board, and a shop once it is won.
+    Shop,
+}
+
+/// Whether `floor` has a shop: every floor but the first and the last.
+#[must_use]
+pub const fn has_shop(floor: usize) -> bool {
+    floor > 0 && floor + 1 < FLOOR_COUNT
 }
 
 /// A run's whole map, fog and all. Frontends read the player's view of it
@@ -59,6 +68,8 @@ pub struct Map {
     elites: [[bool; MAP_WIDTH]; FLOOR_COUNT],
     /// Whether each room scouts the room to its left (else to its right).
     scouts_left: [[bool; MAP_WIDTH]; FLOOR_COUNT],
+    /// Each floor's shop column, on the floors that have one.
+    shops: [Option<usize>; FLOOR_COUNT],
 }
 
 impl Map {
@@ -69,7 +80,9 @@ impl Map {
     /// restates these rules: change both together.
     ///
     /// Each room also gets a scout side, drawn after every elite so that the
-    /// elites of a seed never move: see [`Map::scouted`].
+    /// elites of a seed never move: see [`Map::scouted`]. Last come the
+    /// shops, so that neither elites nor scout sides move: each floor with
+    /// one ([`has_shop`]) puts it in a column without an elite, uniformly.
     #[must_use]
     #[expect(
         clippy::missing_panics_doc,
@@ -101,14 +114,27 @@ impl Map {
                 };
             }
         }
+        // Then one shop draw per floor with a shop, in floor order: an
+        // index among the floor's columns without an elite, left to right.
+        let mut shops = [None; FLOOR_COUNT];
+        for (floor, shop) in shops.iter_mut().enumerate() {
+            if !has_shop(floor) {
+                continue;
+            }
+            let free: Vec<usize> = (0..MAP_WIDTH).filter(|&c| !elites[floor][c]).collect();
+            let count = u64::try_from(free.len()).expect("at most 5 columns");
+            let index = usize::try_from(rng.below(count)).expect("below 5");
+            *shop = Some(free[index]);
+        }
         Self {
             elites,
             scouts_left,
+            shops,
         }
     }
 
     /// A map with elites exactly where `elites` says, every room scouting
-    /// inward from the edges and otherwise right, for tests.
+    /// inward from the edges and otherwise right, and no shops, for tests.
     #[cfg(test)]
     pub(crate) fn from_elites(elites: [[bool; MAP_WIDTH]; FLOOR_COUNT]) -> Self {
         let mut scouts_left = [[false; MAP_WIDTH]; FLOOR_COUNT];
@@ -118,7 +144,18 @@ impl Map {
         Self {
             elites,
             scouts_left,
+            shops: [None; FLOOR_COUNT],
         }
+    }
+
+    /// The column of `floor`'s shop, if it has one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `floor` is not below [`FLOOR_COUNT`].
+    #[must_use]
+    pub fn shop(&self, floor: usize) -> Option<usize> {
+        self.shops[floor]
     }
 
     /// The room `pos` scouts: its neighbour on the same floor, to the left or
@@ -148,6 +185,8 @@ impl Map {
         assert!(pos.on_map(), "{pos:?} is off the map");
         if self.elites[pos.floor][pos.column] {
             RoomKind::Elite
+        } else if self.shops[pos.floor] == Some(pos.column) {
+            RoomKind::Shop
         } else {
             RoomKind::Ordinary
         }
@@ -213,7 +252,7 @@ pub const fn elite_config(floor: usize) -> BoardConfig {
 #[must_use]
 pub const fn room_config(floor: usize, kind: RoomKind) -> BoardConfig {
     match kind {
-        RoomKind::Ordinary => FLOORS[floor],
+        RoomKind::Ordinary | RoomKind::Shop => FLOORS[floor],
         RoomKind::Elite => elite_config(floor),
     }
 }

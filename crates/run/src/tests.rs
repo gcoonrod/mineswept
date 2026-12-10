@@ -391,7 +391,7 @@ fn last_room_wins_the_run() {
 /// The gold `room` earns when cleared.
 fn room_gold(run: &Run, room: MapPos) -> u32 {
     match run.map.kind(room) {
-        RoomKind::Ordinary => ROOM_GOLD,
+        RoomKind::Ordinary | RoomKind::Shop => ROOM_GOLD,
         RoomKind::Elite => ELITE_GOLD,
     }
 }
@@ -643,6 +643,14 @@ fn the_map_is_fogged() {
         for floor in 0..view.floors() {
             for column in 0..view.width() {
                 let at = MapPos::new(floor, column);
+                // A shop shows within two floors above and two columns
+                // either side of a room entered.
+                let shop = map.kind(at) == RoomKind::Shop
+                    && entered.iter().any(|room| {
+                        room.floor < at.floor
+                            && at.floor <= room.floor + 2
+                            && room.column.abs_diff(at.column) <= 2
+                    });
                 let expected = if entered.contains(&at) {
                     MapTile::Entered {
                         kind: map.kind(at),
@@ -651,9 +659,10 @@ fn the_map_is_fogged() {
                 } else if entered.iter().any(|&room| map.scouted(room) == at) {
                     MapTile::Scouted {
                         danger: map.danger(at),
+                        shop,
                     }
                 } else {
-                    MapTile::Fogged
+                    MapTile::Fogged { shop }
                 };
                 assert_eq!(view.tile(at), expected, "{at:?}");
             }
@@ -670,7 +679,7 @@ fn the_map_is_fogged() {
     assert!(run.view().map().reachable().eq(Map::reachable(second)));
     assert_eq!(
         run.view().map().tile(MapPos::new(FLOOR_COUNT, 0)),
-        MapTile::Fogged
+        MapTile::Fogged { shop: false }
     );
 }
 
@@ -688,12 +697,16 @@ fn entering_scouts_a_neighbour() {
         assert_eq!(
             run.view().map().tile(scouted),
             MapTile::Scouted {
-                danger: map.danger(scouted)
+                danger: map.danger(scouted),
+                shop: false,
             },
             "seed {seed}"
         );
         let other = MapPos::new(0, 2 * start().column - scouted.column);
-        assert_eq!(run.view().map().tile(other), MapTile::Fogged);
+        assert_eq!(
+            run.view().map().tile(other),
+            MapTile::Fogged { shop: false }
+        );
 
         run.path.push(scouted);
         assert!(matches!(
@@ -817,6 +830,40 @@ mod map {
         })
     }
 
+    /// For seed 0, each floor's shop column.
+    const PINNED_SHOPS: [Option<usize>; FLOOR_COUNT] =
+        [None, Some(4), Some(3), Some(1), Some(4), None];
+
+    #[test]
+    fn shops_are_pinned() {
+        let map = Map::generate(0);
+        let shops: Vec<Option<usize>> = (0..FLOOR_COUNT).map(|floor| map.shop(floor)).collect();
+        assert_eq!(shops, PINNED_SHOPS);
+    }
+
+    #[test]
+    fn one_shop_on_each_middle_floor() {
+        for seed in 0..500 {
+            let map = Map::generate(seed);
+            for floor in 0..FLOOR_COUNT {
+                let shops: Vec<usize> = (0..MAP_WIDTH)
+                    .filter(|&c| map.kind(MapPos::new(floor, c)) == RoomKind::Shop)
+                    .collect();
+                let expected = usize::from(has_shop(floor));
+                assert_eq!(shops.len(), expected, "seed {seed} floor {floor}");
+                assert_eq!(map.shop(floor), shops.first().copied());
+            }
+        }
+        assert!(!has_shop(0) && has_shop(1) && has_shop(4) && !has_shop(FLOOR_COUNT - 1));
+    }
+
+    #[test]
+    fn shop_boards_are_ordinary() {
+        for (floor, &config) in FLOORS.iter().enumerate() {
+            assert_eq!(room_config(floor, RoomKind::Shop), config);
+        }
+    }
+
     #[test]
     fn scouts_are_pinned() {
         assert_eq!(scouts_of(&Map::generate(0)), PINNED_SCOUTS);
@@ -855,7 +902,7 @@ mod map {
 
     #[test]
     fn elite_configs() {
-        let expected = [(10, 13), (13, 17), (26, 34), (47, 62), (52, 69), (99, 132)];
+        let expected = [(10, 13), (13, 17), (27, 36), (49, 65), (55, 73), (106, 141)];
         for (floor, (ordinary, elite)) in expected.into_iter().enumerate() {
             let (o, e) = (FLOORS[floor], elite_config(floor));
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");
@@ -864,5 +911,253 @@ mod map {
             assert_eq!(room_config(floor, RoomKind::Ordinary), o);
             assert_eq!(room_config(floor, RoomKind::Elite), e);
         }
+    }
+}
+
+/// Shop sight: two floors above, two columns either side of a room entered.
+mod sight {
+    use super::*;
+
+    fn known(run: &Run) -> Vec<MapPos> {
+        let map = run.view().map();
+        (0..FLOOR_COUNT)
+            .flat_map(|floor| (0..MAP_WIDTH).map(move |column| MapPos::new(floor, column)))
+            .filter(|&pos| map.known_shop(pos))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_run_sees_the_next_two_shops() {
+        for seed in 0..50 {
+            let run = Run::new(seed);
+            let expected: Vec<MapPos> = [1, 2]
+                .map(|floor| MapPos::new(floor, run.map.shop(floor).unwrap()))
+                .to_vec();
+            assert_eq!(known(&run), expected, "seed {seed}");
+            for &shop in &expected {
+                let tile = run.view().map().tile(shop);
+                assert!(
+                    matches!(
+                        tile,
+                        MapTile::Fogged { shop: true } | MapTile::Scouted { shop: true, .. }
+                    ),
+                    "{tile:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shops_out_of_sight_stay_unknown() {
+        let mut checked = 0;
+        for seed in 0..200 {
+            let mut run = Run::new(seed);
+            if run.map.shop(4) != Some(4) {
+                continue;
+            }
+            for (floor, column) in [(1, 1), (2, 0), (3, 1)] {
+                run.path.push(MapPos::new(floor, column));
+            }
+            assert!(
+                !run.view().map().known_shop(MapPos::new(4, 4)),
+                "seed {seed}"
+            );
+            assert!(!run.view().map().in_shop_sight(MapPos::new(4, 4)));
+            assert!(run.view().map().in_shop_sight(MapPos::new(4, 3)));
+            checked += 1;
+        }
+        assert!(checked > 10, "{checked}");
+    }
+
+    #[test]
+    fn known_shops_stay_known() {
+        for seed in 0..50 {
+            let mut run = Run::new(seed);
+            let mut seen = known(&run);
+            for (floor, column) in [(1, 1), (2, 0), (3, 0), (4, 0)] {
+                run.path.push(MapPos::new(floor, column));
+                let now = known(&run);
+                assert!(seen.iter().all(|shop| now.contains(shop)), "seed {seed}");
+                seen = now;
+            }
+        }
+    }
+}
+
+/// Shops: opening, buying and refusals.
+mod shops {
+    use super::*;
+
+    /// A run on floor 2 in a shop room with its board won, and the run
+    /// before that board was played. Plenty of health.
+    fn at_open_shop() -> (Run, Run) {
+        for seed in 0.. {
+            let mut run = Run::new(seed);
+            run.health = u8::MAX;
+            let Some(column) = run.map.shop(1).filter(|c| (1..=3).contains(c)) else {
+                continue;
+            };
+            clear_room(&mut run);
+            run.apply(RunAction::Enter(column)).unwrap();
+            let before = run.clone();
+            clear_room(&mut run);
+            run.health = 2;
+            return (run, before);
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn a_shop_opens_after_its_gold() {
+        let (run, mut before) = at_open_shop();
+        let room = run.view().position();
+        // Play the shop room's board again to see the win's events.
+        let (_, events) = clear_room(&mut before);
+        assert_eq!(
+            events[events.len() - 3..],
+            [
+                RunEvent::RoomCleared { room },
+                RunEvent::GoldEarned {
+                    amount: ROOM_GOLD,
+                    total: before.gold
+                },
+                RunEvent::ShopOpened { stock: Stock::FULL },
+            ]
+        );
+        assert_eq!(Stock::FULL, Stock { hints: 2, heals: 1 });
+        assert_eq!(run.view().shop(), Some(Stock::FULL));
+    }
+
+    #[test]
+    fn buying_a_hint_charge() {
+        let (mut run, _) = at_open_shop();
+        run.gold = 30;
+        run.hint_charges = 1;
+        let events = run.apply(RunAction::Buy(ShopItem::Hint)).unwrap();
+        assert_eq!(
+            events,
+            [RunEvent::Bought {
+                item: ShopItem::Hint,
+                gold: 15,
+                stock: Stock { hints: 1, heals: 1 }
+            }]
+        );
+        assert_eq!((run.view().gold(), run.view().hint_charges()), (15, 2));
+        assert_eq!(run.view().shop(), Some(Stock { hints: 1, heals: 1 }));
+    }
+
+    #[test]
+    fn buying_healing() {
+        let (mut run, _) = at_open_shop();
+        run.gold = 25;
+        run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
+        assert_eq!((run.view().health(), run.view().gold()), (3, 0));
+        assert_eq!(run.view().shop().unwrap().heals, 0);
+    }
+
+    fn refused(run: &mut Run, item: ShopItem, rejection: RunRejection) {
+        let before = run.clone();
+        assert_eq!(run.view().can_buy(item), Err(rejection));
+        assert_eq!(run.apply(RunAction::Buy(item)), Err(rejection));
+        assert_eq!(*run, before);
+    }
+
+    #[test]
+    fn refusals() {
+        // Not a shop: the first room.
+        let mut run = cleared_first_room(0);
+        run.gold = 100;
+        refused(&mut run, ShopItem::Hint, RunRejection::NotAShop);
+
+        // The shop room's board isn't won yet.
+        let (mut run, mut before) = at_open_shop();
+        before.gold = 100;
+        refused(&mut before, ShopItem::Hint, RunRejection::ShopClosed);
+
+        // Sold out, then full health, then too little gold.
+        run.gold = 100;
+        run.health = 3;
+        run.apply(RunAction::Buy(ShopItem::Hint)).unwrap();
+        run.apply(RunAction::Buy(ShopItem::Hint)).unwrap();
+        refused(&mut run, ShopItem::Hint, RunRejection::SoldOut);
+        refused(&mut run, ShopItem::Heal, RunRejection::FullHealth);
+        run.health = 2;
+        run.gold = HEAL_PRICE - 1;
+        refused(&mut run, ShopItem::Heal, RunRejection::NotEnoughGold);
+        // Sold out comes before too little gold.
+        refused(&mut run, ShopItem::Hint, RunRejection::SoldOut);
+    }
+
+    #[test]
+    fn leaving_closes_the_shop() {
+        let (mut run, _) = at_open_shop();
+        run.gold = 100;
+        let column = run.view().map().reachable().next().unwrap().column;
+        run.apply(RunAction::Enter(column)).unwrap();
+        assert_eq!(run.view().shop(), None);
+        // Floor 3's shop may be the room entered: then it is closed.
+        let rejection = run.view().can_buy(ShopItem::Hint).unwrap_err();
+        assert!(matches!(
+            rejection,
+            RunRejection::NotAShop | RunRejection::ShopClosed
+        ));
+    }
+
+    #[test]
+    fn the_next_shop_starts_full() {
+        let (mut run, _) = at_open_shop();
+        run.gold = 1_000;
+        run.health = 2;
+        run.apply(RunAction::Buy(ShopItem::Hint)).unwrap();
+        run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
+        // Walk on to floor 3's shop if it is reachable.
+        let column = run.map.shop(2).unwrap();
+        if run.apply(RunAction::Enter(column)).is_ok() {
+            run.health = u8::MAX;
+            clear_room(&mut run);
+            assert_eq!(run.view().shop(), Some(Stock::FULL));
+        }
+    }
+
+    /// Over random runs that buy whatever they can, `can_buy` agrees with
+    /// `apply`, and replays reproduce every purchase.
+    #[test]
+    fn can_buy_agrees_and_replays() {
+        let mut bought = 0;
+        for seed in 0..30 {
+            let mut rng = GameRng::new(seed);
+            let mut run = Run::new(seed);
+            run.health = u8::MAX;
+            let mut actions = Vec::new();
+            loop {
+                let (played, _) = clear_room(&mut run);
+                actions.extend(played);
+                if run.view().status() != RunStatus::InProgress {
+                    break;
+                }
+                for item in ShopItem::ALL {
+                    for _ in 0..3 {
+                        let expected = run.view().can_buy(item);
+                        let result = run.apply(RunAction::Buy(item)).map(|_| ());
+                        assert_eq!(result, expected);
+                        if result.is_ok() {
+                            actions.push(RunAction::Buy(item));
+                            bought += 1;
+                        }
+                    }
+                }
+                let enter = random_reachable(&run, &mut rng);
+                run.apply(enter).unwrap();
+                actions.push(enter);
+            }
+            // The replay starts at 3 health: compare what purchases change.
+            let mut replayed = Run::new(seed);
+            replayed.health = u8::MAX;
+            for &action in &actions {
+                replayed.apply(action).unwrap();
+            }
+            assert_eq!(replayed, run, "seed {seed}");
+        }
+        assert!(bought > 0);
     }
 }

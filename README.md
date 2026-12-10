@@ -52,19 +52,30 @@ cargo run -p mineswept-app            # add --release for a faster game
 The game is a run (see [Runs](#runs)) with a random seed, in a 1280x800
 window. It starts in the first room's 9x9 board with 3 health. Each mine
 you reveal costs 1 health and is drawn as detonated, and the board goes on.
-Clearing a room earns gold: 10 for an ordinary room, 25 for an elite (shops
-to spend it come next). The HUD shows the floor, your health, your gold, the
+Clearing a room earns gold: 10 for an ordinary room, 25 for an elite. The HUD shows the floor, your health, your gold, the
 board's counters, your hint charges and the run's seed, and says when a room
 is an elite.
 
 Once a room's board is cleared, the map is shown: one row per floor, with
 floor 1 at the bottom. Rooms you haven't entered are fogged. Rooms you've
 entered show their danger number, the count of elite rooms around them;
-elites are red-violet, and the current room has a gold frame. Each room you
+elites are red-violet, shops teal, and the current room has a gold frame. Each room you
 enter also scouts one room beside it: that room stays fogged but shows its
 danger number in grey, so you can tell which rooms ahead are risky. Click one of
 the highlighted rooms above yours to enter it. Clear a room on floor 6 to
 win; at 0 health, the run is lost.
+
+Floors 2 to 5 each have a shop, marked `$` on the map once it is within two
+floors above, and two columns either side of, a room you've entered. A shop
+room has an ordinary board; once you clear it, the shop opens beside the map:
+
+| Item | Price | Stock |
+|---|---|---|
+| Hint charge | 15 gold | 2 |
+| Healing: +1 health, up to 3 | 25 gold | 1 |
+
+Click an item to buy it. Items you can't buy (sold out, too dear, or healing
+at full health) are greyed. The shop closes when you enter the next room.
 
 Boards and the map are shown at full size when they fit; when the window is
 too small, the view zooms out just enough to show all of it below the HUD.
@@ -120,7 +131,8 @@ Script steps are separated by spaces and each runs once animation is idle
 | `solve` | Play the solver's moves until the current board is won or the game is over |
 | `enter:C` | Enter the room in column C (0 to 4) on the next floor directly |
 | `pick:C` | Click that room on the map screen, through normal pointer handling |
-| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` an entered ordinary / elite room and its danger number |
+| `buy:hint` `buy:heal` | Click that item in the open shop's panel, through normal pointer handling. With no shop open, the refusal is logged |
+| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` / `S3` an entered ordinary / elite / shop room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room and the open shop's stock |
 | `hud` | Log the HUD and banner text |
 | `state` | Log `Playing` (a board), `Map` or `GameOver` |
 | `shot:PATH` | Save a screenshot to PATH and wait until it is written |
@@ -259,19 +271,20 @@ cargo run --release -p mineswept-sim -- runs --agent rules --hints --runs 2000
 ```
 
 With `--hints`, the agent spends a hint charge instead of each guess while any
-are left, and plays the hint.
+are left, and plays the hint. In an open shop, the agent buys healing when hurt,
+then, with `--hints`, hint charges while it can afford them.
 
 **Path policies:**
 - `cautious` (default): takes the reachable room least likely to be an elite,
-  from the danger numbers seen (`mineswept_run::elite_chances`, exact for the
-  map generator's rules). Ties go to the room nearest the middle column, then
+  from the danger numbers and shops seen (`mineswept_run::elite_chances`,
+  exact for the map generator's rules). A known shop is never an elite. Ties go to the room nearest the middle column, then
   to the lower column.
 - `random`: picks any reachable room.
 
 The agent defaults to `solver` for runs. The report gives wins with a 95%
 interval, losses and abandoned runs, how many runs ended on each floor, health
-left after a win, mines hit, elites entered, guesses, hints used and gold per
-run, and the seeds
+left after a win, mines hit, elites entered, guesses, hints used, gold
+earned and spent, and hint charges and healing bought per run, and the seeds
 of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
 a base seed that run seeds are drawn from: `play_run(seed, agent, path, hints)`
 (with `hints` true for a run from `--hints`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
@@ -279,39 +292,44 @@ same map and boards in the game:
 
 ```
 agent solver, path cautious, 2000 runs, base seed 0
-won          1015  50.7%  (95% CI 48.6% to 52.9%)
-lost          985
+won          1001  50.0%  (95% CI 47.9% to 52.2%)
+lost          999
 abandoned       0
 ended on floor         1     2     3     4     5     6
-runs                   0     2    29   150   292   512
-health left after a win   1.77
-mines hit per run         2.10
-elites entered per run    0.64
-guesses per run          10.40
+runs                   0     1    39   131   297   531
+health left after a win   1.90
+mines hit per run         2.55
+elites entered per run    0.40
+guesses per run          12.50
 hints used per run        0.00
-gold per run               57.8
-first losses (run seeds): 1713244878998487631, ...
+gold earned per run        54.6
+gold spent per run         12.4
+charges bought per run    0.00
+healing bought per run    0.50
+first losses (run seeds): 4415496932110364166, ...
 ```
 
 Measured over 2,000 runs from base seed 0, in a release build (about 10 s for
 the `solver`, under 1 s for `rules`):
 
-| Agent, path | Won | Ended on floors 1 to 4 | Elites entered per run |
-|---|---|---|---|
-| `solver`, `cautious` | 50.7% (48.6% to 52.9%) | 9.1% | 0.64 |
-| `solver`, `random` | 35.2% (33.1% to 37.3%) | 15.3% | 1.33 |
-| `rules`, `random` | 0.1% (0.0% to 0.3%) | 90.2% | 0.68 |
-| `rules`, `cautious` | 0.1% (0.0% to 0.3%) | 83.7% | 0.33 |
-| `rules`, `cautious`, `--hints` | 0.1% (0.0% to 0.4%) | 79.3% | 0.35 |
+| Agent, path | Won | Ended on floors 1 to 4 | Elites entered per run | Healing bought per run |
+|---|---|---|---|---|
+| `solver`, `cautious` | 50.0% (47.9% to 52.2%) | 8.6% | 0.40 | 0.50 |
+| `solver`, `cautious`, `--hints` | 46.1% (43.9% to 48.2%) | 9.4% | 0.40 | 0.30 |
+| `solver`, `random` | 26.2% (24.4% to 28.2%) | 21.0% | 1.29 | 0.26 |
+| `rules`, `random` | 0.0% (0.0% to 0.2%) | 93.3% | 0.66 | 0.09 |
+| `rules`, `cautious` | 0.0% (0.0% to 0.2%) | 84.7% | 0.17 | 0.21 |
+| `rules`, `cautious`, `--hints` | 0.0% (0.0% to 0.2%) | 78.0% | 0.20 | 0.14 |
 
-With `--hints`, the `solver` plays exactly as without: a guess hint is the
-tile least likely to hold a mine, which is the one it picks anyway. Its
-figures are therefore those of a player with unlimited hints. Two charges
-barely help the `rules` agent, which guesses about 11 times a run.
+A hint's guess is the tile least likely to hold a mine, which is the one the
+`solver` picks anyway, so hints never help it. With `--hints` it buys hint
+charges it doesn't need, and has less gold left for healing: it wins less.
+Two charges barely help the `rules` agent, which guesses about 11 times a run.
 
 The `random` agent loses every run on floor 1. Reading the map pays:
-[scouted](#runs) danger numbers let cautious paths enter about half as many
-elites as random ones, which is worth 15 points of wins to the `solver`.
+[scouted](#runs) danger numbers and known shops let cautious paths enter
+less than a third as many elites as random ones, which is worth 24 points of
+wins to the `solver`.
 
 `cargo test --release -p mineswept-sim -- --ignored` checks the tuning
 target (`difficulty`): the `solver` with cautious paths wins 45% to 55% of
@@ -328,25 +346,27 @@ room per floor, played as one game. The game plays runs (see
 ```
 floor 6   ? ? ? ? ?
 floor 5   ? ? ? ? ?        ?  fogged room
-floor 4   ? ? ? ? ?        1  entered room: its danger number
-floor 3   ? ? ? ? ?       ~1  scouted room: its danger number, kind hidden
-floor 2   ? ? ? @~0        @  current room; next: floor 3, one of the
-floor 1   ? ? 1~1 ?           3 rooms above it
+floor 4   ? $ ? ? ?        1  entered room: its danger number
+floor 3   ? ? ? $ ?       ~1  scouted room: its danger number, kind hidden
+floor 2   ? ? ? @$0        $  known shop ($0: scouted, with its number)
+floor 1   ? ? 1~1 ?        @  current room; next: floor 3, one of the
+                              3 rooms above it
 ```
 
-(Seed 0 after two rooms; the current room's own number is 2. The `~0` proves
-the rooms straight above and above-right safe. The `~1` on floor 1 puts
-exactly one elite beside the current room on floor 2, so its 2 needs one
-more: the room above-left is an elite.)
+(Seed 0 after two rooms; the current room's own number is 2. The `$0`, a
+scouted shop, proves the rooms straight above and above-right safe. The `~1`
+on floor 1 puts exactly one elite beside the current room on floor 2, so its
+2 needs one more: the room above-left is an elite. The shop straight above is
+safe in any case: shops are never elites.)
 
 | Floor | Board | Mines | Elite mines |
 |---|---|---|---|
 | 1 | 9x9 | 10 | (no elites) |
 | 2 | 9x9 | 13 | 17 |
-| 3 | 12x12 | 26 | 34 |
-| 4 | 16x16 | 47 | 62 |
-| 5 | 16x16 | 52 | 69 |
-| 6 | 30x16 | 99 | 132 |
+| 3 | 12x12 | 27 | 36 |
+| 4 | 16x16 | 49 | 65 |
+| 5 | 16x16 | 55 | 73 |
+| 6 | 30x16 | 106 | 141 |
 
 - **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
   middle room of floor 1. Once a room's board is won, the player moves on to
@@ -365,6 +385,20 @@ more: the room above-left is an elite.)
 - **Gold and hints:** clearing a room earns 10 gold, or 25 for an elite. A
   run starts with 2 hint charges; `RunAction::Hint` spends one, and the
   frontend shows the hint, computed from the board view.
+- **Shops:** floors 2 to 5 each have one shop, in a column without an elite,
+  chosen uniformly among those. A shop room has the floor's ordinary board,
+  and danger numbers count only elites. The player sees a shop once it is
+  within two floors above, and two columns either side of, a room entered.
+  Winning a shop room's board opens the shop, after its gold: 2 hint
+  charges at 15 gold and 1 healing at 25. `RunAction::Buy` is refused,
+  changing nothing, outside an open shop, for an item sold out, at full
+  health for healing, or without the gold. Entering the next room closes
+  the shop.
+- **Elite chances:** `elite_chances` gives each room on the next floor its
+  exact chance of being an elite, from the kinds, danger numbers and shops
+  the player has seen. A shop's column is drawn among the columns without an
+  elite, so a known shop, or the rooms in sight that are not shops, say
+  something about the elites too.
 - **Health:** a run starts with 3. Each mine revealed costs 1, and the board
   goes on with the mine shown as detonated; a detonated mine counts as a flag
   for chording. At 0 health the run is lost.

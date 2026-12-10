@@ -4,12 +4,13 @@
 
 use bevy::prelude::*;
 use mineswept_core::{Action, Board, BoardConfig, BoardView};
-use mineswept_run::{Run, RunAction, RunEvent, RunRejection, RunView};
+use mineswept_run::{Run, RunAction, RunEvent, RunRejection, RunView, ShopItem};
 
 /// A run, or a single board.
 #[derive(Debug, Clone)]
 pub enum Play {
-    Run(Run),
+    /// Boxed: a run is several times the size of a board.
+    Run(Box<Run>),
     Board(Board),
 }
 
@@ -24,7 +25,7 @@ impl Game {
     /// size when one is given.
     pub fn new(single_board: Option<BoardConfig>, seed: u64) -> Self {
         let play = match single_board {
-            None => Play::Run(Run::new(seed)),
+            None => Play::Run(Box::new(Run::new(seed))),
             Some(config) => {
                 Play::Board(Board::new(config, seed).expect("board settings are validated"))
             }
@@ -77,6 +78,20 @@ impl Game {
                 .apply(RunAction::Enter(column))
                 .map_err(|rejection| format!("{rejection:?}")),
             Play::Board(_) => Err("a single board has no rooms".into()),
+        }
+    }
+
+    /// Buys `item` in the run's open shop.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it, or that a single board has no shops.
+    pub fn buy(&mut self, item: ShopItem) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::Buy(item))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(_) => Err("a single board has no shops".into()),
         }
     }
 
