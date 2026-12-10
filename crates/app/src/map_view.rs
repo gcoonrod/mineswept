@@ -2,8 +2,9 @@
 //! view, where the player clicks the next room.
 //!
 //! Map entities live only while [`AppState::Map`] is active. Rooms not
-//! entered all look the same, so the screen never tells an elite from an
-//! ordinary room before the player enters it.
+//! entered never show their kind, so the screen never tells an elite from an
+//! ordinary room before the player enters it; scouted rooms show only their
+//! danger number, on the fogged colour.
 
 use bevy::prelude::*;
 use mineswept_run::{FLOOR_COUNT, MAP_WIDTH, MapPos, MapTile, RoomKind};
@@ -23,6 +24,8 @@ const REACHABLE: Color = Color::srgb(0.3, 0.45, 0.72);
 const REACHABLE_HOVER: Color = Color::srgb(0.42, 0.58, 0.86);
 const ORDINARY: Color = Color::srgb(0.84, 0.86, 0.9);
 const ELITE: Color = Color::srgb(0.66, 0.2, 0.42);
+/// The danger number of a scouted room: muted, on the fogged colour.
+const SCOUTED_LABEL: Color = Color::srgb(0.62, 0.68, 0.8);
 const CURRENT_FRAME: Color = Color::srgb(0.95, 0.78, 0.3);
 
 /// A room on the map screen.
@@ -46,6 +49,13 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
     let (color, label, label_color) = match tile {
         MapTile::Fogged if reachable => (REACHABLE, "?".to_owned(), Color::WHITE),
         MapTile::Fogged => (FOGGED, String::new(), Color::WHITE),
+        // Never reachable in play: scouted rooms share the entered room's
+        // floor. The number shows even when it is 0.
+        MapTile::Scouted { danger } => (
+            if reachable { REACHABLE } else { FOGGED },
+            danger.to_string(),
+            SCOUTED_LABEL,
+        ),
         MapTile::Entered { kind, danger } => {
             let label = if danger == 0 {
                 String::new()
@@ -177,6 +187,34 @@ mod tests {
         assert_eq!(
             (reachable.color, reachable.label.as_str()),
             (REACHABLE, "?")
+        );
+    }
+
+    #[test]
+    fn scouted_rooms_show_only_their_number() {
+        for danger in [0, 3] {
+            let scouted = room_look(MapTile::Scouted { danger }, false);
+            assert_eq!(
+                scouted,
+                RoomLook {
+                    color: FOGGED,
+                    label: danger.to_string(),
+                    label_color: SCOUTED_LABEL
+                }
+            );
+            let entered = room_look(
+                MapTile::Entered {
+                    kind: RoomKind::Ordinary,
+                    danger,
+                },
+                false,
+            );
+            assert_ne!(scouted.color, entered.color);
+        }
+        // A scouted 0 shows "0"; a fogged room shows nothing.
+        assert_ne!(
+            room_look(MapTile::Scouted { danger: 0 }, false).label,
+            room_look(MapTile::Fogged, false).label
         );
     }
 

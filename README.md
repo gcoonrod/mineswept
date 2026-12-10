@@ -56,7 +56,9 @@ seed, and says when a room is an elite.
 Once a room's board is cleared, the map is shown: one row per floor, with
 floor 1 at the bottom. Rooms you haven't entered are fogged. Rooms you've
 entered show their danger number, the count of elite rooms around them;
-elites are red-violet, and the current room has a gold frame. Click one of
+elites are red-violet, and the current room has a gold frame. Each room you
+enter also scouts one room beside it: that room stays fogged but shows its
+danger number in grey, so you can tell which rooms ahead are risky. Click one of
 the highlighted rooms above yours to enter it. Clear a room on floor 6 to
 win; at 0 health, the run is lost.
 
@@ -265,16 +267,16 @@ same map and boards in the game:
 
 ```
 agent solver, path cautious, 2000 runs, base seed 0
-won          1011  50.5%  (95% CI 48.4% to 52.7%)
-lost          989
+won          1015  50.7%  (95% CI 48.6% to 52.9%)
+lost          985
 abandoned       0
 ended on floor         1     2     3     4     5     6
-runs                   0     4    19    75   224   667
-health left after a win   1.83
-mines hit per run         2.07
-elites entered per run    1.45
-guesses per run          10.27
-first losses (run seeds): 13804888775535289832, ...
+runs                   0     2    29   150   292   512
+health left after a win   1.77
+mines hit per run         2.10
+elites entered per run    0.64
+guesses per run          10.40
+first losses (run seeds): 1713244878998487631, ...
 ```
 
 Measured over 2,000 runs from base seed 0, in a release build (about 10 s for
@@ -282,19 +284,20 @@ the `solver`, under 1 s for `rules`):
 
 | Agent, path | Won | Ended on floors 1 to 4 | Elites entered per run |
 |---|---|---|---|
-| `solver`, `cautious` | 50.5% (48.4% to 52.7%) | 4.9% | 1.45 |
-| `solver`, `random` | 50.3% (48.1% to 52.5%) | 4.9% | 1.44 |
-| `rules`, `random` | 0.2% (0.1% to 0.6%) | 71.1% | |
-| `rules`, `cautious` | 0.2% (0.1% to 0.5%) | 71.3% | 0.86 |
+| `solver`, `cautious` | 50.7% (48.6% to 52.9%) | 9.1% | 0.64 |
+| `solver`, `random` | 35.2% (33.1% to 37.3%) | 15.3% | 1.33 |
+| `rules`, `random` | 0.1% (0.0% to 0.3%) | 90.2% | 0.68 |
+| `rules`, `cautious` | 0.1% (0.0% to 0.3%) | 83.7% | 0.33 |
 
-The `random` agent loses every run on floor 1. Cautious paths barely help: a
-room's danger number counts all three rooms reachable from it alike, so it
-tells how many elites lie ahead but not which.
+The `random` agent loses every run on floor 1. Reading the map pays:
+[scouted](#runs) danger numbers let cautious paths enter about half as many
+elites as random ones, which is worth 15 points of wins to the `solver`.
 
-`cargo test --release -p mineswept-sim -- --ignored difficulty` checks the
-tuning target: the `solver` with cautious paths wins 45% to 55% of these runs,
-and the `rules` agent with random paths ends more than half of them on floors
-1 to 4.
+`cargo test --release -p mineswept-sim -- --ignored` checks the tuning
+target (`difficulty`): the `solver` with cautious paths wins 45% to 55% of
+these runs, and the `rules` agent with random paths ends more than half of
+them on floors 1 to 4. It also checks that cautious paths enter at most three
+quarters as many elites as random ones (`scouting_pays`).
 
 ## Runs
 
@@ -305,19 +308,24 @@ room per floor, played as one game. The game plays runs (see
 ```
 floor 6   ? ? ? ? ?
 floor 5   ? ? ? ? ?        ?  fogged room
-floor 4   ? ? ? ? ?        2  entered room: its danger number
-floor 3   ? @ ? ? ?        @  current room; next: floor 4, one of the
-floor 2   ? ? 2 ? ?           3 rooms above it
-floor 1   ? ? 0 ? ?
+floor 4   ? ? ? ? ?        1  entered room: its danger number
+floor 3   ? ? ? ? ?       ~1  scouted room: its danger number, kind hidden
+floor 2   ? ? ? @~0        @  current room; next: floor 3, one of the
+floor 1   ? ? 1~1 ?           3 rooms above it
 ```
+
+(Seed 0 after two rooms; the current room's own number is 2. The `~0` proves
+the rooms straight above and above-right safe. The `~1` on floor 1 puts
+exactly one elite beside the current room on floor 2, so its 2 needs one
+more: the room above-left is an elite.)
 
 | Floor | Board | Mines | Elite mines |
 |---|---|---|---|
 | 1 | 9x9 | 10 | (no elites) |
-| 2 | 9x9 | 12 | 16 |
-| 3 | 12x12 | 23 | 30 |
-| 4 | 16x16 | 41 | 54 |
-| 5 | 16x16 | 47 | 62 |
+| 2 | 9x9 | 13 | 17 |
+| 3 | 12x12 | 26 | 34 |
+| 4 | 16x16 | 47 | 62 |
+| 5 | 16x16 | 52 | 69 |
 | 6 | 30x16 | 99 | 132 |
 
 - **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
@@ -329,6 +337,11 @@ floor 1   ? ? 0 ? ?
 - **Danger numbers and fog:** a room's kind stays hidden until the player
   enters it. Each room entered shows its danger number: how many of its up
   to 8 neighbouring rooms are elites, like a minesweeper number.
+- **Scouting:** each room scouts the room to its left or right on its floor,
+  as the seed decides (edge rooms scout inward). Entering it shows the
+  scouted room's danger number, but not its kind. A room's own number counts
+  the three rooms above it alike; the scouted number overlaps them
+  differently, and that is what tells them apart.
 - **Health:** a run starts with 3. Each mine revealed costs 1, and the board
   goes on with the mine shown as detonated; a detonated mine counts as a flag
   for chording. At 0 health the run is lost.

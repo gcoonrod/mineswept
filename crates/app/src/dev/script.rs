@@ -16,7 +16,8 @@
 //!   `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the
 //!   map instead, top floor first, two characters a room: `##` fogged, `??`
 //!   fogged and reachable, `o3` / `e1` an entered ordinary / elite room and
-//!   its danger number; then the current room
+//!   its danger number, `s2` a scouted room and its danger number; then the
+//!   current room
 //! - `hud`: log the HUD and banner text
 //! - `state`: log whether a board is played (`Playing`), the map is shown
 //!   (`Map`), or the game is over (`GameOver`)
@@ -193,6 +194,7 @@ fn map_dump(map: MapView<'_>) -> String {
             let room = match map.tile(pos) {
                 MapTile::Fogged if reachable.contains(&pos) => "??".to_owned(),
                 MapTile::Fogged => "##".to_owned(),
+                MapTile::Scouted { danger } => format!("s{danger}"),
                 MapTile::Entered { kind, danger } => {
                     let kind = if kind == RoomKind::Elite { 'e' } else { 'o' };
                     format!("{kind}{danger}")
@@ -466,8 +468,9 @@ mod tests {
     }
 
     #[test]
-    fn map_dump_shows_only_entered_rooms() {
-        // Seed 0's map has its only floor-2 elite above the start room.
+    fn map_dump_shows_entered_and_scouted_rooms() {
+        // Seed 0's map has its only floor-2 elite above the start room, and
+        // the start scouts the room to its right.
         let run = mineswept_run::Run::new(0);
         assert_eq!(
             map_dump(run.view().map()),
@@ -476,7 +479,7 @@ mod tests {
              ## ## ## ## ##\n\
              ## ## ## ## ##\n\
              ## ?? ?? ?? ##\n\
-             ## ## o1 ## ##\n\
+             ## ## o1 s1 ##\n\
              current 0,2"
         );
     }

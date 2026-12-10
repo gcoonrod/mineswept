@@ -553,6 +553,22 @@ mod tests {
         );
     }
 
+    /// Reading the map pays: with scouted danger numbers, cautious paths
+    /// enter at most three quarters as many elites as random ones. Run in
+    /// release with `cargo test --release -p mineswept-sim -- --ignored scouting_pays`.
+    #[test]
+    #[ignore = "plays 4,000 runs: release builds only"]
+    fn scouting_pays() {
+        let cautious = run_runs(AgentKind::Solver, PathKind::Cautious, 2_000, 0);
+        let random = run_runs(AgentKind::Solver, PathKind::Random, 2_000, 0);
+        println!("{cautious}\n{random}");
+        let (c, r) = (cautious.mean_elites(), random.mean_elites());
+        assert!(
+            c <= 0.75 * r,
+            "cautious {c:.2} against random {r:.2} elites per run"
+        );
+    }
+
     #[test]
     fn solver_beats_rules() {
         let solver = run_runs(AgentKind::Solver, PathKind::Cautious, 40, 11);

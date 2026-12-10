@@ -64,10 +64,10 @@ pub const STARTING_HEALTH: u8 = 3;
 /// runs` so that its solver agent wins about half its runs.
 pub const FLOORS: [BoardConfig; 6] = [
     BoardConfig::new(9, 9, 10),
-    BoardConfig::new(9, 9, 12),
-    BoardConfig::new(12, 12, 23),
-    BoardConfig::new(16, 16, 41),
+    BoardConfig::new(9, 9, 13),
+    BoardConfig::new(12, 12, 26),
     BoardConfig::new(16, 16, 47),
+    BoardConfig::new(16, 16, 52),
     BoardConfig::new(30, 16, 99),
 ];
 
@@ -354,8 +354,14 @@ impl<'a> RunView<'a> {
 /// What the player can see of a map position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapTile {
-    /// Not entered: its kind and danger number are hidden.
+    /// Neither entered nor scouted: its kind and danger number are hidden.
     Fogged,
+    /// Not entered, but next to an entered room on the side that room
+    /// scouts ([`Map::scouted`]): its danger number shows, its kind does not.
+    Scouted {
+        /// How many of its neighbours on the map are elites.
+        danger: u8,
+    },
     /// Entered at some point in the run, the current room included.
     Entered {
         /// Ordinary or elite.
@@ -366,8 +372,9 @@ pub enum MapTile {
 }
 
 /// A read-only view of a run's map, exposing only what the player may see:
-/// every position, the current room and where it leads, and the kind and
-/// danger number of the rooms entered.
+/// every position, the current room and where it leads, the kind and
+/// danger number of the rooms entered, and the danger number of the rooms
+/// they scouted.
 #[derive(Debug, Clone, Copy)]
 pub struct MapView<'a> {
     run: &'a Run,
@@ -392,14 +399,19 @@ impl MapView<'_> {
         self.run.position()
     }
 
-    /// What the player can see of `pos`: fogged unless entered. Positions
-    /// off the map read as fogged.
+    /// What the player can see of `pos`: entered, scouted by an entered
+    /// room, or fogged. Positions off the map read as fogged.
     #[must_use]
     pub fn tile(&self, pos: MapPos) -> MapTile {
+        let map = &self.run.map;
         if self.run.path.contains(&pos) {
             MapTile::Entered {
-                kind: self.run.map.kind(pos),
-                danger: self.run.map.danger(pos),
+                kind: map.kind(pos),
+                danger: map.danger(pos),
+            }
+        } else if pos.on_map() && self.run.path.iter().any(|&room| map.scouted(room) == pos) {
+            MapTile::Scouted {
+                danger: map.danger(pos),
             }
         } else {
             MapTile::Fogged
