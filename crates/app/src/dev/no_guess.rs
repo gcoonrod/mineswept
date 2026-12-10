@@ -1,5 +1,6 @@
-//! `MINESWEPT_NO_GUESS=1`: every board is swapped, at the player's first
-//! reveal, for one that can be won without guessing.
+//! `MINESWEPT_NO_GUESS=1` with single boards (`MINESWEPT_BOARD`): every
+//! board is swapped, at the player's first reveal, for one that can be won
+//! without guessing. Runs keep their boards.
 //!
 //! Where mines go depends on the first tile revealed, so the swap waits for
 //! it. The new board has the same size and flags and nothing uncovered, so
@@ -9,7 +10,8 @@ use bevy::prelude::*;
 use mineswept_core::{Action, BoardStatus, TileView};
 use mineswept_solver::{SwapError, no_guess_board};
 
-use crate::{AppState, Game, PlayerAction, apply_actions, start_new_game};
+use crate::game::{Game, Play};
+use crate::{AppState, PlayerAction, apply_actions, start_new_game};
 
 pub fn plugin(app: &mut App) {
     info!("MINESWEPT_NO_GUESS: boards are swapped for no-guess boards at the first reveal");
@@ -26,20 +28,23 @@ pub fn plugin(app: &mut App) {
 /// an action reveals a hidden tile, swaps the board for its no-guess version
 /// for that tile.
 fn swap_for_no_guess(mut actions: MessageReader<PlayerAction>, mut game: ResMut<Game>) {
+    let Play::Board(board) = &mut game.play else {
+        return;
+    };
     for PlayerAction(action) in actions.read() {
-        if game.board.status() != BoardStatus::NotStarted {
+        if board.status() != BoardStatus::NotStarted {
             return;
         }
         let Action::Reveal(first) = *action else {
             continue;
         };
-        if game.board.view().tile(first) != Some(TileView::Hidden) {
+        if board.view().tile(first) != Some(TileView::Hidden) {
             continue;
         }
-        let base_seed = game.board.seed();
-        match no_guess_board(&game.board, first) {
-            Ok((board, found)) => {
-                game.board = board;
+        let base_seed = board.seed();
+        match no_guess_board(board, first) {
+            Ok((swapped, found)) => {
+                *board = swapped;
                 info!(
                     "no-guess board: seed {} after {} attempts (base seed {base_seed})",
                     found.seed, found.attempts

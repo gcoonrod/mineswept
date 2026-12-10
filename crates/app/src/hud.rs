@@ -1,9 +1,11 @@
-//! Counters and the game-over banner, built with `bevy_ui`.
+//! Counters and the end banners, built with `bevy_ui`.
 
 use bevy::prelude::*;
+use mineswept_run::{MapTile, RoomKind, RunView, STARTING_HEALTH};
 
+use crate::game::Game;
 use crate::hint::{Hints, hint_text};
-use crate::{AppState, Game, Outcome};
+use crate::{AppState, Outcome};
 
 #[derive(Component)]
 struct Counters;
@@ -29,25 +31,89 @@ fn spawn_counters(mut commands: Commands) {
     ));
 }
 
-/// Counts come from the board, so during a flood fill they can run ahead of
-/// the animation by up to ~350 ms (accepted for v0.1).
+/// The run's part of the HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunLine {
+    /// The current floor, 1-based.
+    pub floor: usize,
+    pub floors: usize,
+    pub health: u8,
+    pub elite: bool,
+}
+
+impl RunLine {
+    pub fn of(run: RunView<'_>) -> Self {
+        let elite = matches!(
+            run.map().tile(run.position()),
+            MapTile::Entered {
+                kind: RoomKind::Elite,
+                ..
+            }
+        );
+        Self {
+            floor: run.floor() + 1,
+            floors: run.floor_count(),
+            health: run.health(),
+            elite,
+        }
+    }
+}
+
+/// The HUD's counter text, without the hint line.
+///
+/// - In a run's room: floor, health, mines, flags, hints and the run's seed,
+///   then `Elite` in an elite room.
+/// - On the map: the cleared floor, health, hints and seed, and on a second
+///   line where to go next.
+/// - On a single board: mines, flags, hints, seed and the game's state.
+pub fn hud_text(
+    run: Option<RunLine>,
+    state: AppState,
+    mines: u32,
+    flags: u32,
+    hints: u32,
+    seed: u64,
+) -> String {
+    let Some(run) = run else {
+        let status = match state {
+            AppState::GameOver => "over",
+            AppState::Playing | AppState::Map => "playing",
+        };
+        return format!("Mines {mines}   Flags {flags}   Hints {hints}   Seed {seed}   ({status})");
+    };
+    let (floor, floors, health) = (run.floor, run.floors, run.health);
+    if state == AppState::Map {
+        return format!(
+            "Floor {floor}/{floors} cleared   Health {health}/{STARTING_HEALTH}   Hints {hints}   Seed {seed}\n\
+             Choose a room on floor {}",
+            floor + 1
+        );
+    }
+    let mut text = format!(
+        "Floor {floor}/{floors}   Health {health}/{STARTING_HEALTH}   Mines {mines}   Flags {flags}   Hints {hints}   Seed {seed}"
+    );
+    if run.elite {
+        text.push_str("   Elite");
+    }
+    text
+}
+
+/// Counts come from the run, so during a flood fill (or a mine hit) they
+/// can run ahead of the animation by up to ~350 ms (accepted since v0.1).
 fn update_counters(
     game: Res<Game>,
     hints: Res<Hints>,
     state: Res<State<AppState>>,
     mut counters: Single<&mut Text, With<Counters>>,
 ) {
-    let view = game.board.view();
-    let status = match state.get() {
-        AppState::Playing => "playing",
-        AppState::GameOver => "over",
-    };
-    counters.0 = format!(
-        "Mines {}   Flags {}   Hints {}   Seed {}   ({status})",
+    let view = game.board_view();
+    counters.0 = hud_text(
+        game.run_view().map(RunLine::of),
+        *state.get(),
         view.mine_count(),
         view.flags_placed(),
         hints.used,
-        game.board.seed(),
+        game.seed(),
     );
     if let Some(shown) = hints.shown {
         counters.0.push('\n');
@@ -55,12 +121,19 @@ fn update_counters(
     }
 }
 
+/// The banner shown at the end of a run or single board.
+pub fn banner_text(in_run: bool, won: bool) -> &'static str {
+    match (in_run, won) {
+        (true, true) => "Dungeon cleared!  Press R for a new run",
+        (true, false) => "Out of health.  Press R for a new run",
+        (false, true) => "Board cleared!  Press R for a new board",
+        (false, false) => "Boom.  Press R to try again",
+    }
+}
+
 /// Despawned automatically when the state leaves `GameOver`.
-fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>) {
-    let message = match outcome.0 {
-        Some(true) => "Board cleared!  Press R for a new board",
-        _ => "Boom.  Press R to try again",
-    };
+fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>, game: Res<Game>) {
+    let message = banner_text(game.run_view().is_some(), outcome.0 == Some(true));
     commands.spawn((
         DespawnOnExit(AppState::GameOver),
         Text::new(message),
@@ -73,4 +146,65 @@ fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>) {
             ..default()
         },
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: RunLine = RunLine {
+        floor: 2,
+        floors: 6,
+        health: 2,
+        elite: false,
+    };
+
+    #[test]
+    fn room() {
+        assert_eq!(
+            hud_text(Some(ROOM), AppState::Playing, 12, 3, 1, 42),
+            "Floor 2/6   Health 2/3   Mines 12   Flags 3   Hints 1   Seed 42"
+        );
+    }
+
+    #[test]
+    fn elite_room() {
+        let elite = RunLine {
+            elite: true,
+            ..ROOM
+        };
+        assert!(hud_text(Some(elite), AppState::Playing, 15, 0, 0, 1).ends_with("   Elite"));
+    }
+
+    #[test]
+    fn map() {
+        assert_eq!(
+            hud_text(Some(ROOM), AppState::Map, 12, 3, 1, 42),
+            "Floor 2/6 cleared   Health 2/3   Hints 1   Seed 42\nChoose a room on floor 3"
+        );
+    }
+
+    #[test]
+    fn run_over_keeps_the_room_line() {
+        let lost = RunLine { health: 0, ..ROOM };
+        assert!(hud_text(Some(lost), AppState::GameOver, 12, 3, 1, 42).contains("Health 0/3"));
+    }
+
+    #[test]
+    fn single_board() {
+        assert_eq!(
+            hud_text(None, AppState::Playing, 10, 1, 0, 7),
+            "Mines 10   Flags 1   Hints 0   Seed 7   (playing)"
+        );
+        assert!(hud_text(None, AppState::GameOver, 10, 1, 0, 7).ends_with("(over)"));
+    }
+
+    #[test]
+    fn banners() {
+        assert!(banner_text(true, true).starts_with("Dungeon cleared!"));
+        assert!(banner_text(true, false).starts_with("Out of health."));
+        assert!(banner_text(true, false).contains("new run"));
+        assert!(banner_text(false, true).starts_with("Board cleared!"));
+        assert!(banner_text(false, false).starts_with("Boom."));
+    }
 }

@@ -1,14 +1,14 @@
 //! Tile entities: a view of the board, changed only by played events.
 
 use bevy::prelude::*;
-use mineswept_core::{Board, Pos};
+use mineswept_core::{BoardView, Pos};
+
+use crate::camera::FitArea;
 
 /// Side length of a tile, in logical pixels.
 pub const TILE_SIZE: f32 = 40.0;
 /// Space between tiles.
 pub const GAP: f32 = 3.0;
-/// Shifts the board down to leave room for the HUD.
-const BOARD_OFFSET_Y: f32 = -20.0;
 
 pub const BACKGROUND: Color = Color::srgb(0.09, 0.1, 0.13);
 pub const HIDDEN: Color = Color::srgb(0.24, 0.3, 0.43);
@@ -54,20 +54,19 @@ impl TileIndex {
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<TileIndex>()
-        .add_systems(Startup, |mut commands: Commands| {
-            commands.spawn(Camera2d);
-        });
+    app.init_resource::<TileIndex>();
 }
 
-/// Spawns one hidden tile per board position, centred in the window.
-pub fn spawn_board(commands: &mut Commands, board: &Board) {
-    let view = board.view();
+/// Spawns one hidden tile per board position, centred on the world origin,
+/// and asks the camera to fit the board.
+pub fn spawn_board(commands: &mut Commands, view: BoardView<'_>) {
     let step = TILE_SIZE + GAP;
     let origin = Vec2::new(
         -(f32::from(view.width()) - 1.0) * step / 2.0,
-        (f32::from(view.height()) - 1.0) * step / 2.0 + BOARD_OFFSET_Y,
+        (f32::from(view.height()) - 1.0) * step / 2.0,
     );
+    let size = Vec2::new(f32::from(view.width()), f32::from(view.height())) * step - GAP;
+    commands.insert_resource(FitArea(Rect::from_center_size(Vec2::ZERO, size)));
     let mut entities = Vec::with_capacity(usize::from(view.width()) * usize::from(view.height()));
     for (pos, _) in view.tiles() {
         let label = commands

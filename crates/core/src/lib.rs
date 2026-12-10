@@ -16,7 +16,7 @@ mod pos;
 mod rng;
 mod view;
 
-pub use board::{Board, BoardStatus, GameOver};
+pub use board::{Board, BoardStatus, GameOver, MineHits};
 pub use config::{BoardConfig, ConfigError};
 pub use event::{Action, GameEvent, Rejection};
 pub use pos::Pos;

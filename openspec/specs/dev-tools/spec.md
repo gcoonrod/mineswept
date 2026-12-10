@@ -10,23 +10,23 @@ Gives developers ways to drive and inspect the game without a person at the mous
 Developer tools SHALL exist only in builds made with the developer feature enabled. A player build MUST ignore every `MINESWEPT_*` environment variable and behave as if none were set.
 
 #### Scenario: Player build ignores tools
-- **WHEN** a player build is started with `MINESWEPT_SCRIPT` and `MINESWEPT_SEED` set
-- **THEN** the game starts normally with a random seed and runs no script
+- **WHEN** a player build is started with `MINESWEPT_SCRIPT`, `MINESWEPT_SEED` and `MINESWEPT_BOARD` set
+- **THEN** the game starts a run normally with a random seed and runs no script
 
 #### Scenario: Developer build honours tools
 - **WHEN** a developer build is started with `MINESWEPT_SEED=42`
-- **THEN** the first board uses seed 42
+- **THEN** the first run uses seed 42
 
 ### Requirement: Board overrides
-In a developer build, `MINESWEPT_SEED` SHALL set the first board's seed, and `MINESWEPT_BOARD=width,height,mines` SHALL set the board size for every board. An invalid value SHALL be reported as a warning and the default used instead.
+In a developer build, `MINESWEPT_SEED` SHALL set the seed of the first run, or of the first board when single boards are selected. `MINESWEPT_BOARD=width,height,mines` SHALL select single boards instead of runs, every board having that size. An invalid value SHALL be reported as a warning and the default used instead.
 
 #### Scenario: Custom size
 - **WHEN** a developer build starts with `MINESWEPT_BOARD=3,3,8`
-- **THEN** every board is 3x3 with 8 mines
+- **THEN** the game plays single boards, and every board is 3x3 with 8 mines
 
 #### Scenario: Invalid size
 - **WHEN** a developer build starts with `MINESWEPT_BOARD=1,1,5`
-- **THEN** a warning is logged and the 9x9 board with 10 mines is used
+- **THEN** a warning is logged and the game plays a run
 
 ### Requirement: Scripted runs
 In a developer build, `MINESWEPT_SCRIPT` SHALL hold space-separated steps, run in order, each only once event playback is idle, with the game exiting after the last step. An unknown step SHALL stop the run with an error naming it.
@@ -48,18 +48,22 @@ Scripts SHALL support these steps. `rX,Y`, `fX,Y` and `cX,Y` send a reveal, flag
 
 #### Scenario: Restart key
 - **WHEN** a script runs `key:r` after a loss
-- **THEN** a new board starts
+- **THEN** a new run starts
 
 #### Scenario: Hint key
 - **WHEN** a script runs `key:h` on a board in progress and then `hud`
 - **THEN** the logged HUD text shows the hint
 
 ### Requirement: Inspection steps
-Scripts SHALL support inspection steps. `dump` logs the tiles as drawn, as a text grid. `hud` logs the HUD and banner text. `state` logs whether the game is playing or over. `shot:PATH` saves a screenshot to PATH and waits until it is written.
+Scripts SHALL support inspection steps. `dump` logs what is drawn as a text grid: the tiles of the board, or the rooms of the map on the map screen, with scouted rooms marked apart from entered and fogged ones. `hud` logs the HUD and banner text. `state` logs whether a board is being played, the map is shown, or the game is over. `shot:PATH` saves a screenshot to PATH and waits until it is written.
 
 #### Scenario: Dump reflects the screen
 - **WHEN** a script flags tile (0,0) and then runs `dump`
 - **THEN** the logged grid shows a flag at (0,0) and hidden markers on untouched tiles
+
+#### Scenario: Dump on the map
+- **WHEN** a script runs `solve` and then `dump`
+- **THEN** the logged grid shows the map, with the starting room's kind and danger number, the scouted room's danger number, the reachable rooms marked, and every other room fogged
 
 #### Scenario: HUD text
 - **WHEN** a script places a flag and then runs `hud`
@@ -91,12 +95,31 @@ In a developer build with vsync off, the frame rate SHALL be capped at `MINESWEP
 - **THEN** the logged frame rate stays at or below about 60
 
 ### Requirement: No-guess setting
-In a developer build, `MINESWEPT_NO_GUESS=1` SHALL make every board no-guess: at the player's first reveal, the board SHALL be swapped for its no-guess version, using its seed as the base seed, and the HUD SHALL show the new seed. When none is found, the board SHALL be played as it is and a warning logged. Any other value SHALL be reported as a warning and ignored.
+In a developer build with single boards selected, `MINESWEPT_NO_GUESS=1` SHALL make every board no-guess: at the player's first reveal, the board SHALL be swapped for its no-guess version, using its seed as the base seed, and the HUD SHALL show the new seed. When none is found, the board SHALL be played as it is and a warning logged. In a run, or with any other value, the setting SHALL be reported as a warning and ignored.
 
 #### Scenario: No-guess play
-- **WHEN** a developer build starts with `MINESWEPT_NO_GUESS=1` and the player makes the first reveal
+- **WHEN** a developer build starts with `MINESWEPT_BOARD=9,9,10` and `MINESWEPT_NO_GUESS=1`, and the player makes the first reveal
 - **THEN** the board is swapped for its no-guess version, and the seed it was found with is shown and logged
+
+#### Scenario: Runs stay ordinary
+- **WHEN** a developer build starts with `MINESWEPT_NO_GUESS=1` and no `MINESWEPT_BOARD`
+- **THEN** a warning is logged and the run's boards are ordinary
 
 #### Scenario: Player builds
 - **WHEN** a player build starts with `MINESWEPT_NO_GUESS=1`
 - **THEN** boards are ordinary and the setting is ignored
+
+### Requirement: Run script steps
+Scripts SHALL support steps for runs. `enter:C` SHALL choose the room in column C on the next floor directly. `pick:C` SHALL click that room on the map screen through the same pointer handling a player uses. `solve` SHALL play the solver's moves on the current room's board until it is won or the run ends.
+
+#### Scenario: Clearing a room and choosing the next
+- **WHEN** a script runs `solve`, then `pick:2`, then `state`
+- **THEN** the first room is cleared, the map screen is shown, the room in column 2 of the second floor is entered, and the logged state is playing
+
+#### Scenario: Choosing directly
+- **WHEN** a script runs `solve`, then `enter:3`, then `hud`
+- **THEN** the logged HUD text shows floor 2
+
+#### Scenario: Unreachable column
+- **WHEN** a script runs `solve` and then `enter:0`
+- **THEN** the run refuses it, the map screen stays, and the refusal is logged

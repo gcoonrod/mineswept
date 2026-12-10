@@ -10,4 +10,5 @@ workspace = true
 
 [dependencies]
 mineswept-core = { path = "../core" }
+mineswept-run = { path = "../run" }
 mineswept-solver = { path = "../solver" }

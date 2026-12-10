@@ -1,0 +1,16 @@
+[package]
+name = "mineswept-run"
+description = "Mineswept runs: a seeded descent across a fogged dungeon map, with health."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mineswept-core = { path = "../core" }
+
+[dev-dependencies]
+# Plays whole runs in tests; the run itself never uses the solver.
+mineswept-solver = { path = "../solver" }

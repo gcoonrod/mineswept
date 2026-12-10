@@ -7,9 +7,11 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.2 (solver + headless sim): a playable board on desktop and in the browser,
-with hints and no-guess boards, a minesweeper solver, and a headless simulator
-that measures agents over thousands of seeded games. The
+v0.3 (dungeon + fogged map): runs on desktop and in the browser, descending
+six floors of a fogged dungeon map one board room at a time, with health,
+elite rooms, and danger numbers and scouted rooms to read the way ahead. A
+minesweeper solver gives hints, and a headless simulator plays seeded boards
+and whole runs; the floors are tuned with it. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
@@ -25,14 +27,15 @@ crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
-  sim/              mineswept-sim: headless play by agents, statistics, replays
+  run/              mineswept-run: a seeded run across a fogged dungeon map, with health
+  sim/              mineswept-sim: headless play of boards and runs by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
   ci.sh             every check CI runs
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
-engine (`core`, `solver` and `sim` now; `run` and `meta` later). Only the frontend crate (`app`)
+engine (`core`, `solver`, `run` and `sim` now; `meta` later). Only the frontend crate (`app`)
 depends on Bevy. Frontends drive the rules with actions and render the events
 they return.
 
@@ -46,14 +49,31 @@ about two minutes; incremental builds take about a second. On Linux and macOS,
 cargo run -p mineswept-app            # add --release for a faster game
 ```
 
-A 9x9 board with 10 mines and a random seed.
+The game is a run (see [Runs](#runs)) with a random seed, in a 1280x800
+window. It starts in the first room's 9x9 board with 3 health. Each mine
+you reveal costs 1 health and is drawn as detonated, and the board goes on.
+The HUD shows the floor, your health, the board's counters and the run's
+seed, and says when a room is an elite.
+
+Once a room's board is cleared, the map is shown: one row per floor, with
+floor 1 at the bottom. Rooms you haven't entered are fogged. Rooms you've
+entered show their danger number, the count of elite rooms around them;
+elites are red-violet, and the current room has a gold frame. Each room you
+enter also scouts one room beside it: that room stays fogged but shows its
+danger number in grey, so you can tell which rooms ahead are risky. Click one of
+the highlighted rooms above yours to enter it. Clear a room on floor 6 to
+win; at 0 health, the run is lost.
+
+Boards and the map are shown at full size when they fit; when the window is
+too small, the view zooms out just enough to show all of it below the HUD.
+The web build fills the browser page in the same way.
 
 | Input | Action |
 |---|---|
 | Left click | Reveal a hidden tile; on a revealed number, chord |
 | Right click | Flag or unflag a hidden tile |
 | Middle click | Chord: reveal around a number whose flags are all placed |
-| R | New board with a new seed, at any time |
+| R | New run with a new seed, at any time |
 | H | Hint: frame one tile and describe it in the HUD, until your next action |
 
 A hint is the first of these that exists, from the solver's analysis of what
@@ -66,7 +86,7 @@ you can see:
 | Nothing proven: the hidden, unflagged tile least likely to be a mine | amber | `hint: guess, 12% mine` |
 
 A new board's hint is its centre, since the first reveal is always safe. Hints
-are unlimited for now; the HUD counts those used on the current board.
+are unlimited for now; the HUD counts those used in the run.
 
 ## Developer tools
 
@@ -76,30 +96,35 @@ variables.
 
 | Variable | Effect |
 |---|---|
-| `MINESWEPT_SEED=N` | Seed of the first board |
-| `MINESWEPT_BOARD=W,H,M` | Every board is W by H with M mines; invalid values warn and use 9,9,10 |
+| `MINESWEPT_SEED=N` | Seed of the first run (or single board) |
+| `MINESWEPT_BOARD=W,H,M` | Play single boards, W by H with M mines, instead of runs; invalid values warn and keep runs |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
-| `MINESWEPT_NO_GUESS=1` | Every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed |
+| `MINESWEPT_NO_GUESS=1` | With `MINESWEPT_BOARD` only: every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed. Runs warn and ignore it |
 | `MINESWEPT_DIAG=1` | Logs fps and frame time, focus changes, click-to-screen latency |
 | `MINESWEPT_SCRIPT="..."` | Runs the steps below, then exits (exit code 1 on a bad step) |
 
-Script steps are separated by spaces and each runs once animation is idle:
+Script steps are separated by spaces and each runs once animation is idle
+(including the pause on a cleared room before the map):
 
 | Step | Effect |
 |---|---|
 | `rX,Y` `fX,Y` `cX,Y` | Send a reveal, flag toggle or chord on tile (X,Y) directly |
 | `LX,Y` `RX,Y` `MX,Y` | Click tile (X,Y) with the left, right or middle button, through normal pointer handling |
 | `key:r` `key:h` | Press the restart or hint key |
-| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag |
+| `solve` | Play the solver's moves until the current board is won or the game is over |
+| `enter:C` | Enter the room in column C (0 to 4) on the next floor directly |
+| `pick:C` | Click that room on the map screen, through normal pointer handling |
+| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` an entered ordinary / elite room and its danger number |
 | `hud` | Log the HUD and banner text |
-| `state` | Log whether the game is playing or over |
+| `state` | Log `Playing` (a board), `Map` or `GameOver` |
 | `shot:PATH` | Save a screenshot to PATH and wait until it is written |
 
 For example:
 
 ```
 MINESWEPT_SEED=42 MINESWEPT_SCRIPT="L4,4 dump R0,0 hud state" cargo dev
+MINESWEPT_SEED=7 MINESWEPT_SCRIPT="solve dump pick:2 hud" cargo dev
 ```
 
 Scripted runs need a GPU and a window. Over Screen Sharing, vsync follows the
@@ -125,6 +150,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
+| `runs [--agent A] [--path P] [--runs N] [--seed S]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -210,8 +236,126 @@ Measured in a release build, from 1,000 base seeds with a central first reveal:
 | 30,16,99 | 6.44 / 40 | 7.68 ms / 53.0 ms |
 
 The `solver` agent wins every no-guess board, without a guess. In the game,
-`MINESWEPT_NO_GUESS=1` swaps each board at the player's first reveal, keeping
-any flags already placed. Player builds include the solver only for hints.
+with single boards (`MINESWEPT_BOARD`), `MINESWEPT_NO_GUESS=1` swaps each
+board at the player's first reveal, keeping any flags already placed. Player
+builds include the solver only for hints.
+
+### Simulated runs
+
+`runs` plays whole [runs](#runs): the agent plays each room's board, and a path
+policy chooses the next room once a room is cleared. A run is reproducible from
+its seed, agent and path policy; a refused action, or a room reaching four
+actions per tile, abandons it.
+
+```
+cargo run --release -p mineswept-sim -- runs --runs 2000
+cargo run --release -p mineswept-sim -- runs --agent rules --path random --runs 2000
+```
+
+**Path policies:**
+- `cautious` (default): takes the reachable room least likely to be an elite,
+  from the danger numbers seen (`mineswept_run::elite_chances`, exact for the
+  map generator's rules). Ties go to the room nearest the middle column, then
+  to the lower column.
+- `random`: picks any reachable room.
+
+The agent defaults to `solver` for runs. The report gives wins with a 95%
+interval, losses and abandoned runs, how many runs ended on each floor, health
+left after a win, mines hit, elites entered and guesses per run, and the seeds
+of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
+a base seed that run seeds are drawn from: `play_run(seed, agent, path)`
+replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+same map and boards in the game:
+
+```
+agent solver, path cautious, 2000 runs, base seed 0
+won          1015  50.7%  (95% CI 48.6% to 52.9%)
+lost          985
+abandoned       0
+ended on floor         1     2     3     4     5     6
+runs                   0     2    29   150   292   512
+health left after a win   1.77
+mines hit per run         2.10
+elites entered per run    0.64
+guesses per run          10.40
+first losses (run seeds): 1713244878998487631, ...
+```
+
+Measured over 2,000 runs from base seed 0, in a release build (about 10 s for
+the `solver`, under 1 s for `rules`):
+
+| Agent, path | Won | Ended on floors 1 to 4 | Elites entered per run |
+|---|---|---|---|
+| `solver`, `cautious` | 50.7% (48.6% to 52.9%) | 9.1% | 0.64 |
+| `solver`, `random` | 35.2% (33.1% to 37.3%) | 15.3% | 1.33 |
+| `rules`, `random` | 0.1% (0.0% to 0.3%) | 90.2% | 0.68 |
+| `rules`, `cautious` | 0.1% (0.0% to 0.3%) | 83.7% | 0.33 |
+
+The `random` agent loses every run on floor 1. Reading the map pays:
+[scouted](#runs) danger numbers let cautious paths enter about half as many
+elites as random ones, which is worth 15 points of wins to the `solver`.
+
+`cargo test --release -p mineswept-sim -- --ignored` checks the tuning
+target (`difficulty`): the `solver` with cautious paths wins 45% to 55% of
+these runs, and the `rules` agent with random paths ends more than half of
+them on floors 1 to 4. It also checks that cautious paths enter at most three
+quarters as many elites as random ones (`scouting_pays`).
+
+## Runs
+
+`mineswept-run` holds a run: a seeded descent through a dungeon map, one
+room per floor, played as one game. The game plays runs (see
+[Playing](#playing)).
+
+```
+floor 6   ? ? ? ? ?
+floor 5   ? ? ? ? ?        ?  fogged room
+floor 4   ? ? ? ? ?        1  entered room: its danger number
+floor 3   ? ? ? ? ?       ~1  scouted room: its danger number, kind hidden
+floor 2   ? ? ? @~0        @  current room; next: floor 3, one of the
+floor 1   ? ? 1~1 ?           3 rooms above it
+```
+
+(Seed 0 after two rooms; the current room's own number is 2. The `~0` proves
+the rooms straight above and above-right safe. The `~1` on floor 1 puts
+exactly one elite beside the current room on floor 2, so its 2 needs one
+more: the room above-left is an elite.)
+
+| Floor | Board | Mines | Elite mines |
+|---|---|---|---|
+| 1 | 9x9 | 10 | (no elites) |
+| 2 | 9x9 | 13 | 17 |
+| 3 | 12x12 | 26 | 34 |
+| 4 | 16x16 | 47 | 62 |
+| 5 | 16x16 | 52 | 69 |
+| 6 | 30x16 | 99 | 132 |
+
+- **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
+  middle room of floor 1. Once a room's board is won, the player moves on to
+  a room touching it on the next floor: diagonally left, straight ahead or
+  diagonally right. Clearing a room on floor 6 wins the run.
+- **Elites:** floor 1 has none, and every later floor has 1 or 2. An elite
+  room's board is the floor's size with a third more mines.
+- **Danger numbers and fog:** a room's kind stays hidden until the player
+  enters it. Each room entered shows its danger number: how many of its up
+  to 8 neighbouring rooms are elites, like a minesweeper number.
+- **Scouting:** each room scouts the room to its left or right on its floor,
+  as the seed decides (edge rooms scout inward). Entering it shows the
+  scouted room's danger number, but not its kind. A room's own number counts
+  the three rooms above it alike; the scouted number overlaps them
+  differently, and that is what tells them apart.
+- **Health:** a run starts with 3. Each mine revealed costs 1, and the board
+  goes on with the mine shown as detonated; a detonated mine counts as a flag
+  for chording. At 0 health the run is lost.
+- **Seeds:** the map, and each room's board seed, depend only on the run's
+  seed and the room's place on the map, so a seed always gives the same map
+  and the same board in each room, whatever path leads there.
+- **Replay:** the run's seed and the actions played reproduce it exactly
+  (`Run::replay`).
+
+The mine counts are tuned with [simulated runs](#simulated-runs): the
+`solver` agent, taking the safest-looking room, wins about half its runs, and
+the `rules` agent ends most runs by floor 4.
 
 ## Web build
 
@@ -283,5 +427,5 @@ Third-party actions are pinned to commit SHAs, with the release tag in a comment
 - **Branching:** git-flow. Work happens on `feature/<change-name>` branches off
   `develop`; releases are cut on `release/x.y.z`, merged to `main` and tagged.
 - **Versioning:** [semver](https://semver.org/), `0.x` until the save format is stable.
-  `develop` carries the next release's version with a `-dev` suffix (now `0.2.0-dev`);
+  `develop` carries the next release's version with a `-dev` suffix (now `0.3.0-dev`);
   the release branch drops the suffix.

@@ -1,0 +1,98 @@
+# Spec Delta
+
+## Purpose
+
+Lets a person play a run on screen: rooms played as boards with health shown, a fogged map to choose the next room from, and the run's end and restart.
+
+## ADDED Requirements
+
+### Requirement: Starting a run
+On launch, and whenever a new run starts, the game SHALL create a run with a new random seed and show its first room's board, with every tile hidden, full health and floor 1.
+
+#### Scenario: Launch
+- **WHEN** the game starts
+- **THEN** the first room's 9x9 board is shown with every tile hidden, and the HUD shows floor 1 of 6 and 3 health
+
+#### Scenario: Fresh seed each run
+- **WHEN** two runs are started
+- **THEN** they use different seeds
+
+### Requirement: Run HUD
+While a run is played, the HUD SHALL show the current floor and the number of floors, the health left, whether the current room is an elite, and the run's seed, kept up to date as the run is played.
+
+#### Scenario: Floor and health
+- **WHEN** the player is in a room on the second floor with 2 health
+- **THEN** the HUD shows floor 2 of 6 and 2 health
+
+#### Scenario: Elite room
+- **WHEN** the player enters an elite room
+- **THEN** the HUD says the room is an elite
+
+### Requirement: Mine hits in a run
+When a revealed mine is played back in a run, it SHALL be drawn as detonated, the HUD SHALL show the health left, and, while health remains, the board SHALL go on accepting actions.
+
+#### Scenario: Surviving a mine
+- **WHEN** the player reveals a mine with 3 health
+- **THEN** the mine is drawn as detonated, the HUD shows 2 health, and the player can keep revealing tiles
+
+### Requirement: Room cleared
+When the events of a room's won board have finished playing, and the run is not over, the game SHALL pause briefly on the cleared board and then show the map screen.
+
+#### Scenario: Board to map
+- **WHEN** the player reveals the last safe tile of a room on the first floor
+- **THEN** the board's final reveals play, and then the map screen is shown
+
+### Requirement: Map screen
+The map screen SHALL show every room of the map, one row per floor with the first floor at the bottom. Rooms the player has not entered SHALL look fogged and identical. Each room entered SHALL show its kind, with elites drawn distinctly, and its danger number. The current room SHALL be marked.
+
+#### Scenario: Fog
+- **WHEN** the map screen is first shown in a run
+- **THEN** only the starting room shows a kind and a danger number, and every other room is drawn as fogged, whether or not it is an elite
+
+#### Scenario: Entered rooms
+- **WHEN** the map screen is shown after entering an elite room on the second floor and clearing it
+- **THEN** that room is drawn as an elite with its danger number, and it is marked as the current room
+
+### Requirement: Choosing the next room
+On the map screen, the rooms reachable from the current room SHALL be highlighted, and highlighted while the pointer is over them. Clicking a reachable room SHALL enter it and show its board, with every tile hidden. Clicking any other room SHALL do nothing.
+
+#### Scenario: Enter a room
+- **WHEN** the player clicks a highlighted room on the map
+- **THEN** that room's board is shown with every tile hidden, and the HUD shows the next floor
+
+#### Scenario: Unreachable room
+- **WHEN** the player clicks a fogged room that is not highlighted
+- **THEN** the map screen stays as it is
+
+### Requirement: Map fits the window
+The whole map SHALL be visible below the HUD at any window or browser size, under the same rules as a board: shrunk just enough when needed, never enlarged beyond full size, and every room responding to clicks at any zoom.
+
+#### Scenario: Small window
+- **WHEN** the map screen is shown in a window smaller than the map
+- **THEN** the whole map is visible, and clicking a highlighted room enters it
+
+### Requirement: End of a run
+When the events that end a run have finished playing, the game SHALL show a banner: a victory banner when a room on the last floor was cleared, or a loss banner when health reached 0. Both SHALL offer a new run with R. No further board or map actions SHALL be accepted until a new run starts.
+
+#### Scenario: Run won
+- **WHEN** the player clears a room on the last floor
+- **THEN** a victory banner offering a new run is shown
+
+#### Scenario: Run lost
+- **WHEN** the player reveals a mine with 1 health left
+- **THEN** the mine is drawn as detonated, the HUD shows 0 health, and a loss banner offering a new run is shown
+
+#### Scenario: Clicks after the end
+- **WHEN** the player clicks a tile after a run-end banner appears
+- **THEN** nothing changes
+
+### Requirement: New run
+Pressing R SHALL start a new run with a new random seed at any time, on a board or on the map screen. Any queued playback, map screen and banner SHALL be discarded, and the hint count SHALL return to zero.
+
+#### Scenario: Restart from the map
+- **WHEN** the player presses R on the map screen
+- **THEN** a new run's first board is shown, with floor 1 and full health
+
+#### Scenario: Restart mid-room
+- **WHEN** the player presses R on a deeper floor during play
+- **THEN** a new run's first board is shown and no events from the old run play

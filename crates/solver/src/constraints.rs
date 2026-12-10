@@ -9,6 +9,8 @@ pub(crate) enum Cell {
     Covered,
     /// Uncovered, showing its number.
     Number(u8),
+    /// A detonated mine, on a board that survives mine hits: a known mine.
+    Mine,
 }
 
 /// The parts of a view of a board in progress that the solver uses.
@@ -31,8 +33,9 @@ impl Snapshot {
             .tiles()
             .map(|(_, tile)| match tile {
                 TileView::Revealed(number) => Cell::Number(number),
-                // A detonated tile only exists on a lost board.
-                TileView::Hidden | TileView::Flagged | TileView::Detonated => Cell::Covered,
+                // On a board in progress, only one that survives mine hits.
+                TileView::Detonated => Cell::Mine,
+                TileView::Hidden | TileView::Flagged => Cell::Covered,
             })
             .collect();
         Some(Self {
@@ -54,8 +57,9 @@ impl Snapshot {
             .filter(move |&other| other != index)
     }
 
-    /// A snapshot from text: one line per row, `#` for a covered tile and a
-    /// digit for an uncovered number. Spaces are ignored.
+    /// A snapshot from text: one line per row, `#` for a covered tile, `*`
+    /// for a detonated mine and a digit for an uncovered number. Spaces are
+    /// ignored. `mines` counts every mine, detonated ones included.
     #[cfg(test)]
     pub fn parse(text: &str, mines: u32) -> Self {
         let rows: Vec<Vec<Cell>> = text
@@ -65,6 +69,7 @@ impl Snapshot {
                     .filter(|c| !c.is_whitespace())
                     .map(|c| match c {
                         '#' => Cell::Covered,
+                        '*' => Cell::Mine,
                         digit => Cell::Number(
                             u8::try_from(digit.to_digit(10).expect("a digit or #"))
                                 .expect("one digit"),
@@ -85,8 +90,8 @@ impl Snapshot {
     }
 
     /// A snapshot of a board with mines at `mines`, where `mask` has `#` for
-    /// each covered tile and `.` for each uncovered one; the numbers are
-    /// worked out from the mines.
+    /// each covered tile, `*` for a detonated mine and `.` for each uncovered
+    /// one; the numbers are worked out from the mines.
     #[cfg(test)]
     pub fn from_layout(mask: &str, mines: &[(u16, u16)]) -> Self {
         let mut snapshot =
@@ -101,7 +106,9 @@ impl Snapshot {
             })
             .collect();
         for index in 0..snapshot.cells.len() {
-            if snapshot.cells[index] != Cell::Covered {
+            if snapshot.cells[index] == Cell::Mine {
+                assert!(is_mine[index], "a detonated tile without a mine");
+            } else if snapshot.cells[index] != Cell::Covered {
                 assert!(!is_mine[index], "a mine on an uncovered tile");
                 let count = snapshot.neighbours(index).filter(|&n| is_mine[n]).count();
                 snapshot.cells[index] = Cell::Number(u8::try_from(count).unwrap());
@@ -129,7 +136,7 @@ pub(crate) struct Problem {
     pub var_constraints: Vec<Vec<usize>>,
     /// Variables in no constraint: covered tiles that touch no number.
     pub interior: Vec<usize>,
-    /// The board's mine count.
+    /// The board's mine count, less the detonated mines.
     pub mines: u32,
 }
 
@@ -157,12 +164,17 @@ impl Problem {
             if vars.is_empty() {
                 continue;
             }
+            let known = snapshot
+                .neighbours(index)
+                .filter(|&n| snapshot.cells[n] == Cell::Mine)
+                .count();
             for &var in &vars {
                 var_constraints[var].push(constraints.len());
             }
             constraints.push(Constraint {
                 vars,
-                mines: u32::from(number),
+                // A real view never shows fewer than its detonated neighbours.
+                mines: u32::from(number).saturating_sub(u32::try_from(known).unwrap_or(u32::MAX)),
             });
         }
         let interior = (0..covered.len())
@@ -173,7 +185,10 @@ impl Problem {
             constraints,
             var_constraints,
             interior,
-            mines: snapshot.mines,
+            mines: snapshot.mines.saturating_sub(
+                u32::try_from(snapshot.cells.iter().filter(|&&c| c == Cell::Mine).count())
+                    .unwrap_or(u32::MAX),
+            ),
         }
     }
 }
