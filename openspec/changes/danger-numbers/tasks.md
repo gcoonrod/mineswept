@@ -71,7 +71,8 @@ Chosen: the last row, with elite boards of 13, 17, 34, 62, 69 and 132 mines.
 
 ## 6. Hosted verification
 
-- [ ] 6.1 Push `feature/danger-numbers` and open a pull request into `develop`. Verify that all three CI jobs pass.
+- [x] 6.1 Push `feature/danger-numbers` and open a pull request into `develop`. Verify that all three CI jobs pass.
+  - PR #13: fmt/clippy 30s, test 1m47s, web build 46s. The Greptile review passed with no comments.
 
 ## Workflow follow-up
 
