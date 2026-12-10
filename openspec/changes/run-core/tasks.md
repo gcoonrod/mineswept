@@ -38,7 +38,7 @@
 
 ## 4. Hosted verification
 
-- [ ] 4.1 Push `feature/run-core` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes
+- [x] 4.1 Push `feature/run-core` and open a pull request into `develop`; verify all three CI jobs pass and the warm run stays under 5 minutes (PR #9: fmt, clippy 32s; test 1m17s; web build 51s.)
 
 ## Workflow follow-up
 
