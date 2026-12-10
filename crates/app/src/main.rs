@@ -27,6 +27,7 @@ mod hint;
 mod hud;
 mod input;
 mod map_view;
+mod shop_view;
 mod view;
 
 use std::time::Duration;
@@ -119,6 +120,7 @@ fn main() -> AppExit {
         input::plugin,
         hud::plugin,
         hint::plugin,
+        shop_view::plugin,
     ))
     .add_systems(
         Startup,
@@ -134,6 +136,7 @@ fn main() -> AppExit {
             start_new_game,
             apply_actions.run_if(in_state(AppState::Playing)),
             apply_room_choice.run_if(in_state(AppState::Map)),
+            apply_purchases.run_if(in_state(AppState::Map)),
         )
             .chain(),
     );
@@ -192,6 +195,20 @@ fn apply_actions(
                 latency.clicked = None;
                 debug!("refused {action:?}: {rejection}");
             }
+        }
+    }
+}
+
+/// Buys the items the player clicks in the shop, and queues the events.
+fn apply_purchases(
+    mut buys: MessageReader<shop_view::BuyItem>,
+    mut game: ResMut<Game>,
+    mut queue: ResMut<anim::EventQueue>,
+) {
+    for shop_view::BuyItem(item) in buys.read() {
+        match game.buy(*item) {
+            Ok(events) => queue.push_batch(events),
+            Err(rejection) => info!("refused buying {item:?}: {rejection}"),
         }
     }
 }

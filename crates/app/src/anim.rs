@@ -414,6 +414,14 @@ mod tests {
         };
         assert_eq!(flow(&gold, true), Flow::Stay);
         assert_eq!(flow(&RunEvent::HintUsed { charges: 1 }, true), Flow::Stay);
+        let stock = mineswept_run::Stock::FULL;
+        assert_eq!(flow(&RunEvent::ShopOpened { stock }, true), Flow::Stay);
+        let bought = RunEvent::Bought {
+            item: mineswept_run::ShopItem::Hint,
+            gold: 5,
+            stock,
+        };
+        assert_eq!(flow(&bought, true), Flow::Stay);
         let entered = RunEvent::RoomEntered {
             room,
             kind: mineswept_run::RoomKind::Ordinary,

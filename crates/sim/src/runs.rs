@@ -6,7 +6,7 @@ use std::fmt;
 use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng};
 use mineswept_run::{
     FLOOR_COUNT, MAP_WIDTH, MapPos, RoomKind, Run, RunAction, RunEvent, RunRejection, RunStatus,
-    RunView, elite_chances,
+    RunView, ShopItem, elite_chances,
 };
 use mineswept_solver::{HintKind, hint};
 
@@ -167,8 +167,26 @@ pub struct RunRecord {
     pub guesses: u32,
     /// Hint charges spent.
     pub hints_used: u32,
-    /// Gold held at the end.
-    pub gold: u32,
+    /// Gold earned by clearing rooms.
+    pub gold_earned: u32,
+    /// Gold spent in shops.
+    pub gold_spent: u32,
+    /// Hint charges bought in shops.
+    pub hints_bought: u32,
+    /// Healings bought in shops.
+    pub heals_bought: u32,
+}
+
+/// What the agent buys next in an open shop, given whether it may buy each
+/// item now: healing first, then hint charges when `hints` is on.
+fn next_purchase(can_buy: impl Fn(ShopItem) -> bool, hints: bool) -> Option<ShopItem> {
+    if can_buy(ShopItem::Heal) {
+        Some(ShopItem::Heal)
+    } else if hints && can_buy(ShopItem::Hint) {
+        Some(ShopItem::Hint)
+    } else {
+        None
+    }
 }
 
 /// The board agent's seed for the room on `floor` of the run with `seed`.
@@ -210,7 +228,10 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
         elites: 0,
         guesses: 0,
         hints_used: 0,
-        gold: 0,
+        gold_earned: 0,
+        gold_spent: 0,
+        hints_bought: 0,
+        heals_bought: 0,
     };
     record.outcome = loop {
         match run.view().status() {
@@ -219,7 +240,11 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
             RunStatus::InProgress => {}
         }
         let action = if run.view().board().status() == BoardStatus::Won {
-            RunAction::Enter(policy.choose(&run.view()))
+            let view = run.view();
+            match next_purchase(|item| view.can_buy(item).is_ok(), hints) {
+                Some(item) => RunAction::Buy(item),
+                None => RunAction::Enter(policy.choose(&view)),
+            }
         } else {
             if room_actions >= action_limit(board_config(&run)) {
                 break RunOutcome::Abandoned(RunAbandoned::ActionLimit);
@@ -261,13 +286,20 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
                     room_agent = agent.build(room_agent_seed(seed, room.floor));
                     room_actions = 0;
                 }
+                RunEvent::GoldEarned { amount, .. } => record.gold_earned += amount,
+                RunEvent::Bought { item, .. } => {
+                    record.gold_spent += item.price();
+                    match item {
+                        ShopItem::Hint => record.hints_bought += 1,
+                        ShopItem::Heal => record.heals_bought += 1,
+                    }
+                }
                 _ => {}
             }
         }
     };
     record.floor = run.view().floor();
     record.health = run.view().health();
-    record.gold = run.view().gold();
     record
 }
 
@@ -302,8 +334,14 @@ pub struct RunBatchReport {
     pub guesses: u64,
     /// Hint charges spent over all runs.
     pub hints_used: u64,
-    /// Gold held at the end, summed over all runs.
-    pub gold: u64,
+    /// Gold earned, summed over all runs.
+    pub gold_earned: u64,
+    /// Gold spent, summed over all runs.
+    pub gold_spent: u64,
+    /// Hint charges bought, summed over all runs.
+    pub hints_bought: u64,
+    /// Healings bought, summed over all runs.
+    pub heals_bought: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
 }
@@ -359,10 +397,28 @@ impl RunBatchReport {
         per(self.hints_used, self.runs)
     }
 
-    /// Mean gold held at the end of a run.
+    /// Mean gold earned per run.
     #[must_use]
-    pub fn mean_gold(&self) -> f64 {
-        per(self.gold, self.runs)
+    pub fn mean_gold_earned(&self) -> f64 {
+        per(self.gold_earned, self.runs)
+    }
+
+    /// Mean gold spent per run.
+    #[must_use]
+    pub fn mean_gold_spent(&self) -> f64 {
+        per(self.gold_spent, self.runs)
+    }
+
+    /// Mean hint charges bought per run.
+    #[must_use]
+    pub fn mean_hints_bought(&self) -> f64 {
+        per(self.hints_bought, self.runs)
+    }
+
+    /// Mean healings bought per run.
+    #[must_use]
+    pub fn mean_heals_bought(&self) -> f64 {
+        per(self.heals_bought, self.runs)
     }
 
     /// The share of runs that ended (lost or abandoned) before `floor`,
@@ -401,14 +457,20 @@ pub fn run_runs(
         elites: 0,
         guesses: 0,
         hints_used: 0,
-        gold: 0,
+        gold_earned: 0,
+        gold_spent: 0,
+        hints_bought: 0,
+        heals_bought: 0,
         first_losses: Vec::new(),
     };
     for _ in 0..runs {
         let seed = seeds.next_u64();
         let record = play_run(seed, agent, path, hints);
         report.hints_used += u64::from(record.hints_used);
-        report.gold += u64::from(record.gold);
+        report.gold_earned += u64::from(record.gold_earned);
+        report.gold_spent += u64::from(record.gold_spent);
+        report.hints_bought += u64::from(record.hints_bought);
+        report.heals_bought += u64::from(record.heals_bought);
         report.mines_hit += u64::from(record.mines_hit);
         report.elites += u64::from(record.elites);
         report.guesses += u64::from(record.guesses);
@@ -478,7 +540,26 @@ impl fmt::Display for RunBatchReport {
             "hints used per run       {:>5.2}",
             self.mean_hints_used()
         )?;
-        writeln!(f, "gold per run             {:>6.1}", self.mean_gold())?;
+        writeln!(
+            f,
+            "gold earned per run      {:>6.1}",
+            self.mean_gold_earned()
+        )?;
+        writeln!(
+            f,
+            "gold spent per run       {:>6.1}",
+            self.mean_gold_spent()
+        )?;
+        writeln!(
+            f,
+            "charges bought per run   {:>5.2}",
+            self.mean_hints_bought()
+        )?;
+        writeln!(
+            f,
+            "healing bought per run   {:>5.2}",
+            self.mean_heals_bought()
+        )?;
         if !self.first_losses.is_empty() {
             let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
             writeln!(f, "first losses (run seeds): {}", seeds.join(", "))?;
@@ -489,7 +570,7 @@ impl fmt::Display for RunBatchReport {
 
 #[cfg(test)]
 mod tests {
-    use mineswept_run::STARTING_HINTS;
+    use mineswept_run::{MAX_HEALTH, STARTING_HINTS, Stock};
 
     use super::*;
 
@@ -522,6 +603,67 @@ mod tests {
         }
     }
 
+    /// The shop rules for one purchase, as `Run` applies them.
+    fn shop_model(health: u8, gold: u32, stock: Stock) -> impl Fn(ShopItem) -> bool {
+        move |item| {
+            stock.left(item) > 0
+                && !(item == ShopItem::Heal && health >= MAX_HEALTH)
+                && gold >= item.price()
+        }
+    }
+
+    #[test]
+    fn healing_first_then_charges() {
+        let (mut health, mut gold, mut stock) = (2, 40, Stock::FULL);
+        let mut bought = Vec::new();
+        while let Some(item) = next_purchase(shop_model(health, gold, stock), true) {
+            bought.push(item);
+            gold -= item.price();
+            match item {
+                ShopItem::Hint => stock.hints -= 1,
+                ShopItem::Heal => {
+                    stock.heals -= 1;
+                    health += 1;
+                }
+            }
+        }
+        assert_eq!(bought, [ShopItem::Heal, ShopItem::Hint]);
+        assert_eq!(gold, 0);
+        // With hints off, no charges; at full health, no healing.
+        assert_eq!(next_purchase(shop_model(3, 100, Stock::FULL), false), None);
+        assert_eq!(
+            next_purchase(shop_model(3, 100, Stock::FULL), true),
+            Some(ShopItem::Hint)
+        );
+    }
+
+    #[test]
+    fn simulated_runs_shop_and_replay() {
+        let (mut heals, mut charges) = (0, 0);
+        for seed in 0..30 {
+            for hints in [false, true] {
+                let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, hints);
+                let (run, events) = Run::replay(seed, &record.actions).unwrap();
+                assert_eq!(run.view().health(), record.health);
+                assert_eq!(run.view().gold(), record.gold_earned - record.gold_spent);
+                let bought = |item| {
+                    events
+                        .iter()
+                        .filter(|e| matches!(e, RunEvent::Bought { item: i, .. } if *i == item))
+                        .count()
+                };
+                assert_eq!(bought(ShopItem::Heal), record.heals_bought as usize);
+                assert_eq!(bought(ShopItem::Hint), record.hints_bought as usize);
+                if !hints {
+                    assert_eq!(record.hints_bought, 0);
+                }
+                heals += record.heals_bought;
+                charges += record.hints_bought;
+            }
+        }
+        assert!(heals > 0 && charges > 0, "{heals} {charges}");
+    }
+
     #[test]
     fn hints_replace_guesses() {
         let mut spent = 0;
@@ -539,18 +681,18 @@ mod tests {
             );
             let (run, _) = Run::replay(seed, &with.actions).unwrap();
             assert_eq!(run.view().health(), with.health);
-            assert_eq!(run.view().gold(), with.gold);
+            assert_eq!(run.view().gold(), with.gold_earned - with.gold_spent);
             let hints = with
                 .actions
                 .iter()
                 .filter(|&&a| a == RunAction::Hint)
                 .count();
             assert_eq!(hints, usize::try_from(with.hints_used).unwrap());
-            assert!(with.hints_used <= u32::from(STARTING_HINTS));
+            assert!(with.hints_used <= u32::from(STARTING_HINTS) + with.hints_bought);
             // A run that guessed at all spends its charges before guessing
             // unaided: the first guesses become hints.
             if without.guesses >= u32::from(STARTING_HINTS) {
-                assert_eq!(with.hints_used, u32::from(STARTING_HINTS), "seed {seed}");
+                assert!(with.hints_used >= u32::from(STARTING_HINTS), "seed {seed}");
             }
             spent += with.hints_used;
         }

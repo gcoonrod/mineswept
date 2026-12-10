@@ -4,13 +4,15 @@
 //! Map entities live only while [`AppState::Map`] is active. Rooms not
 //! entered never show their kind, so the screen never tells an elite from an
 //! ordinary room before the player enters it; scouted rooms show only their
-//! danger number, on the fogged colour.
+//! danger number, on the fogged colour. Known shops carry a shop mark, and
+//! the open shop's panel is drawn beside the map: see [`crate::shop_view`].
 
 use bevy::prelude::*;
 use mineswept_run::{FLOOR_COUNT, MAP_WIDTH, MapPos, MapTile, RoomKind};
 
 use crate::camera::FitArea;
 use crate::game::Game;
+use crate::shop_view::shop_area;
 use crate::view::number_color;
 use crate::{AppState, ChooseRoom};
 
@@ -24,6 +26,10 @@ const REACHABLE: Color = Color::srgb(0.3, 0.45, 0.72);
 const REACHABLE_HOVER: Color = Color::srgb(0.42, 0.58, 0.86);
 const ORDINARY: Color = Color::srgb(0.84, 0.86, 0.9);
 const ELITE: Color = Color::srgb(0.66, 0.2, 0.42);
+/// Shops are teal, apart from the gold frame of the current room.
+pub const SHOP: Color = Color::srgb(0.24, 0.58, 0.5);
+/// The mark on a known shop not yet entered.
+pub const SHOP_MARK: Color = Color::srgb(0.48, 0.88, 0.74);
 /// The danger number of a scouted room: muted, on the fogged colour.
 const SCOUTED_LABEL: Color = Color::srgb(0.62, 0.68, 0.8);
 const CURRENT_FRAME: Color = Color::srgb(0.95, 0.78, 0.3);
@@ -46,16 +52,19 @@ pub struct RoomLook {
 
 /// How a room looks, from what the player can see of it.
 pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
+    let fog = if reachable { REACHABLE } else { FOGGED };
     let (color, label, label_color) = match tile {
-        MapTile::Fogged if reachable => (REACHABLE, "?".to_owned(), Color::WHITE),
-        MapTile::Fogged => (FOGGED, String::new(), Color::WHITE),
+        // A known shop shows "$" on the fog, with its number once scouted.
+        MapTile::Fogged { shop: true } => (fog, "$".to_owned(), SHOP_MARK),
+        MapTile::Fogged { shop: false } if reachable => (REACHABLE, "?".to_owned(), Color::WHITE),
+        MapTile::Fogged { shop: false } => (FOGGED, String::new(), Color::WHITE),
+        MapTile::Scouted { danger, shop: true } => (fog, format!("${danger}"), SHOP_MARK),
         // Never reachable in play: scouted rooms share the entered room's
         // floor. The number shows even when it is 0.
-        MapTile::Scouted { danger } => (
-            if reachable { REACHABLE } else { FOGGED },
-            danger.to_string(),
-            SCOUTED_LABEL,
-        ),
+        MapTile::Scouted {
+            danger,
+            shop: false,
+        } => (fog, danger.to_string(), SCOUTED_LABEL),
         MapTile::Entered { kind, danger } => {
             let label = if danger == 0 {
                 String::new()
@@ -65,6 +74,7 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
             match kind {
                 RoomKind::Ordinary => (ORDINARY, label, number_color(danger)),
                 RoomKind::Elite => (ELITE, label, Color::WHITE),
+                RoomKind::Shop => (SHOP, label, Color::WHITE),
             }
         }
     };
@@ -111,7 +121,12 @@ fn spawn_map(mut commands: Commands, game: Res<Game>) {
     };
     let map = run.map();
     let reachable: Vec<MapPos> = map.reachable().collect();
-    commands.insert_resource(FitArea(map_area()));
+    let area = if run.shop().is_some() {
+        map_area().union(shop_area())
+    } else {
+        map_area()
+    };
+    commands.insert_resource(FitArea(area));
     commands.spawn((
         DespawnOnExit(AppState::Map),
         Sprite::from_color(CURRENT_FRAME, Vec2::splat(ROOM_SIZE + ROOM_GAP)),
@@ -181,9 +196,9 @@ mod tests {
 
     #[test]
     fn fog_hides_the_kind() {
-        let fogged = room_look(MapTile::Fogged, false);
+        let fogged = room_look(MapTile::Fogged { shop: false }, false);
         assert_eq!((fogged.color, fogged.label.as_str()), (FOGGED, ""));
-        let reachable = room_look(MapTile::Fogged, true);
+        let reachable = room_look(MapTile::Fogged { shop: false }, true);
         assert_eq!(
             (reachable.color, reachable.label.as_str()),
             (REACHABLE, "?")
@@ -193,7 +208,13 @@ mod tests {
     #[test]
     fn scouted_rooms_show_only_their_number() {
         for danger in [0, 3] {
-            let scouted = room_look(MapTile::Scouted { danger }, false);
+            let scouted = room_look(
+                MapTile::Scouted {
+                    danger,
+                    shop: false,
+                },
+                false,
+            );
             assert_eq!(
                 scouted,
                 RoomLook {
@@ -213,8 +234,15 @@ mod tests {
         }
         // A scouted 0 shows "0"; a fogged room shows nothing.
         assert_ne!(
-            room_look(MapTile::Scouted { danger: 0 }, false).label,
-            room_look(MapTile::Fogged, false).label
+            room_look(
+                MapTile::Scouted {
+                    danger: 0,
+                    shop: false
+                },
+                false
+            )
+            .label,
+            room_look(MapTile::Fogged { shop: false }, false).label
         );
     }
 
@@ -246,6 +274,33 @@ mod tests {
     }
 
     #[test]
+    fn known_shops_are_marked() {
+        let fogged = room_look(MapTile::Fogged { shop: true }, false);
+        assert_eq!((fogged.color, fogged.label.as_str()), (FOGGED, "$"));
+        let reachable = room_look(MapTile::Fogged { shop: true }, true);
+        assert_eq!(
+            (reachable.color, reachable.label.as_str()),
+            (REACHABLE, "$")
+        );
+        let scouted = room_look(
+            MapTile::Scouted {
+                danger: 2,
+                shop: true,
+            },
+            false,
+        );
+        assert_eq!((scouted.color, scouted.label.as_str()), (FOGGED, "$2"));
+        let entered = room_look(
+            MapTile::Entered {
+                kind: RoomKind::Shop,
+                danger: 1,
+            },
+            false,
+        );
+        assert_eq!((entered.color, entered.label.as_str()), (SHOP, "1"));
+    }
+
+    #[test]
     fn every_look_is_distinct() {
         let colors = [
             FOGGED,
@@ -253,6 +308,7 @@ mod tests {
             REACHABLE_HOVER,
             ORDINARY,
             ELITE,
+            SHOP,
             CURRENT_FRAME,
         ];
         for (i, a) in colors.iter().enumerate() {

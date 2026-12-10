@@ -10,14 +10,17 @@
 //! - `key:r` / `key:h`: press the restart / hint key
 //! - `enter:C`: choose the room in column C on the next floor directly
 //! - `pick:C`: click that room on the map screen, through pointer handling
+//! - `buy:hint` / `buy:heal`: click that item in the open shop's panel,
+//!   through pointer handling; with no shop open, the refusal is logged
 //! - `solve`: play the solver's moves until the current board is won or the
 //!   game is over
 //! - `dump`: log the tiles as drawn, as a text grid: `#` hidden, `F` flagged,
 //!   `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the
 //!   map instead, top floor first, two characters a room: `##` fogged, `??`
-//!   fogged and reachable, `o3` / `e1` an entered ordinary / elite room and
-//!   its danger number, `s2` a scouted room and its danger number; then the
-//!   current room
+//!   fogged and reachable, `o3` / `e1` / `S1` an entered ordinary / elite /
+//!   shop room and its danger number, `s2` a scouted room and its danger
+//!   number, `$$` a known shop (`$?` if reachable) and `$2` one scouted;
+//!   then the current room, and the open shop's stock
 //! - `hud`: log the HUD and banner text
 //! - `state`: log whether a board is played (`Playing`), the map is shown
 //!   (`Map`), or the game is over (`GameOver`)
@@ -35,12 +38,13 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PrimaryWindow, WindowRef};
 use mineswept_core::{Action, BoardStatus, Pos, TileView};
-use mineswept_run::{MapPos, MapTile, MapView, RoomKind};
+use mineswept_run::{MapPos, MapTile, RoomKind, RunView, ShopItem};
 use mineswept_solver::{HintKind, analyse, hint};
 
 use crate::anim::{EventQueue, RoomPause};
 use crate::game::Game;
 use crate::map_view::MapRoom;
+use crate::shop_view::ShopRow;
 use crate::view::{Shown, Tile, TileIndex};
 use crate::{AppState, ChooseRoom, PlayerAction};
 
@@ -62,6 +66,8 @@ enum Op {
     PointerMove(Pos),
     /// Move the pointer to the room in this column on the next floor.
     PointerMoveRoom(usize),
+    /// Move the pointer to this item's row in the shop panel.
+    PointerMoveShop(ShopItem),
     PointerPress(PointerButton),
     PointerRelease(PointerButton),
     PressKey(KeyCode),
@@ -131,6 +137,19 @@ fn parse_step(token: &str) -> Option<Vec<Op>> {
     if let Some(column) = token.strip_prefix("enter:") {
         return Some(vec![Op::Enter(column.parse().ok()?)]);
     }
+    if let Some(item) = token.strip_prefix("buy:") {
+        let item = match item {
+            "hint" => ShopItem::Hint,
+            "heal" => ShopItem::Heal,
+            _ => return None,
+        };
+        let button = PointerButton::Primary;
+        return Some(vec![
+            Op::PointerMoveShop(item),
+            Op::PointerPress(button),
+            Op::PointerRelease(button),
+        ]);
+    }
     if let Some(column) = token.strip_prefix("pick:") {
         let button = PointerButton::Primary;
         return Some(vec![
@@ -177,6 +196,7 @@ struct Inspect<'w, 's> {
     tiles: Query<'w, 's, (&'static Tile, &'static Shown)>,
     labels: Query<'w, 's, &'static Text2d>,
     rooms: Query<'w, 's, (Entity, &'static MapRoom)>,
+    shop_rows: Query<'w, 's, (Entity, &'static ShopRow)>,
     state: Res<'w, State<AppState>>,
     ui_texts: Query<'w, 's, &'static Text>,
     game: Res<'w, Game>,
@@ -184,7 +204,8 @@ struct Inspect<'w, 's> {
 }
 
 /// The map as the player sees it, as text: see the module docs.
-fn map_dump(map: MapView<'_>) -> String {
+fn map_dump(run: RunView<'_>) -> String {
+    let map = run.map();
     let reachable: Vec<MapPos> = map.reachable().collect();
     let mut lines = Vec::new();
     for floor in (0..map.floors()).rev() {
@@ -192,11 +213,19 @@ fn map_dump(map: MapView<'_>) -> String {
         for column in 0..map.width() {
             let pos = MapPos::new(floor, column);
             let room = match map.tile(pos) {
-                MapTile::Fogged if reachable.contains(&pos) => "??".to_owned(),
-                MapTile::Fogged => "##".to_owned(),
-                MapTile::Scouted { danger } => format!("s{danger}"),
+                MapTile::Fogged { shop: true } if reachable.contains(&pos) => "$?".to_owned(),
+                MapTile::Fogged { shop: true } => "$$".to_owned(),
+                MapTile::Fogged { shop: false } if reachable.contains(&pos) => "??".to_owned(),
+                MapTile::Fogged { shop: false } => "##".to_owned(),
+                MapTile::Scouted { danger, shop } => {
+                    format!("{}{danger}", if shop { '$' } else { 's' })
+                }
                 MapTile::Entered { kind, danger } => {
-                    let kind = if kind == RoomKind::Elite { 'e' } else { 'o' };
+                    let kind = match kind {
+                        RoomKind::Ordinary => 'o',
+                        RoomKind::Elite => 'e',
+                        RoomKind::Shop => 'S',
+                    };
                     format!("{kind}{danger}")
                 }
             };
@@ -209,6 +238,12 @@ fn map_dump(map: MapView<'_>) -> String {
     }
     let current = map.current();
     lines.push(format!("current {},{}", current.floor, current.column));
+    if let Some(stock) = run.shop() {
+        lines.push(format!(
+            "shop: hint charges {}, healing {}",
+            stock.hints, stock.heals
+        ));
+    }
     lines.join("\n")
 }
 
@@ -281,6 +316,7 @@ fn run_script(
         tiles,
         labels,
         rooms,
+        shop_rows,
         state,
         ui_texts,
         game,
@@ -340,7 +376,13 @@ fn run_script(
                 script.ops.push_front(Op::Solve);
             }
         }
-        Op::PointerMove(_) | Op::PointerMoveRoom(_) => {
+        Op::PointerMoveShop(item) if !shop_rows.iter().any(|(_, row)| row.item == item) => {
+            // No shop open: nothing to click, so the press and release go too.
+            info!("script: refused buy:{item:?}: no shop is open");
+            let skipped = script.ops.len().min(2);
+            script.ops.drain(..skipped);
+        }
+        Op::PointerMove(_) | Op::PointerMoveRoom(_) | Op::PointerMoveShop(_) => {
             let target = match op {
                 Op::PointerMove(pos) => index.get(pos),
                 Op::PointerMoveRoom(column) => {
@@ -352,6 +394,10 @@ fn run_script(
                         })
                         .map(|(entity, _)| entity)
                 }
+                Op::PointerMoveShop(item) => shop_rows
+                    .iter()
+                    .find(|(_, row)| row.item == item)
+                    .map(|(entity, _)| entity),
                 _ => unreachable!("matched above"),
             };
             let screen = target
@@ -388,7 +434,7 @@ fn run_script(
         }
         Op::Dump if *state.get() == AppState::Map => {
             if let Some(run) = game.run_view() {
-                info!("map:\n{}", map_dump(run.map()));
+                info!("map:\n{}", map_dump(run));
             }
         }
         Op::Dump => info!(
@@ -470,15 +516,16 @@ mod tests {
     #[test]
     fn map_dump_shows_entered_and_scouted_rooms() {
         // Seed 0's map has its only floor-2 elite above the start room, and
-        // the start scouts the room to its right.
+        // the start scouts the room to its right. Floors 2 and 3 show their
+        // shops, in columns 4 and 3.
         let run = mineswept_run::Run::new(0);
         assert_eq!(
-            map_dump(run.view().map()),
+            map_dump(run.view()),
             "## ## ## ## ##\n\
              ## ## ## ## ##\n\
              ## ## ## ## ##\n\
-             ## ## ## ## ##\n\
-             ## ?? ?? ?? ##\n\
+             ## ## ## $$ ##\n\
+             ## ?? ?? ?? $$\n\
              ## ## o1 s1 ##\n\
              current 0,2"
         );
