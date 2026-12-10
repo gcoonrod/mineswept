@@ -18,7 +18,7 @@ On launch, and whenever a new run starts, the game SHALL create a run with a new
 - **THEN** they use different seeds
 
 ### Requirement: Run HUD
-While a run is played, the HUD SHALL show the current floor and the number of floors, the health left, whether the current room is an elite, and the run's seed, kept up to date as the run is played.
+While a run is played, the HUD SHALL show the current floor and the number of floors, the health left, the gold, the hint charges left, whether the current room is an elite, and the run's seed, kept up to date as the run is played.
 
 #### Scenario: Floor and health
 - **WHEN** the player is in a room on the second floor with 2 health
@@ -27,6 +27,10 @@ While a run is played, the HUD SHALL show the current floor and the number of fl
 #### Scenario: Elite room
 - **WHEN** the player enters an elite room
 - **THEN** the HUD says the room is an elite
+
+#### Scenario: Gold and charges
+- **WHEN** the player clears the first room without using a hint
+- **THEN** the HUD shows 10 gold and 2 hint charges
 
 ### Requirement: Mine hits in a run
 When a revealed mine is played back in a run, it SHALL be drawn as detonated, the HUD SHALL show the health left, and, while health remains, the board SHALL go on accepting actions.
@@ -91,11 +95,11 @@ When the events that end a run have finished playing, the game SHALL show a bann
 - **THEN** nothing changes
 
 ### Requirement: New run
-Pressing R SHALL start a new run with a new random seed at any time, on a board or on the map screen. Any queued playback, map screen and banner SHALL be discarded, and the hint count SHALL return to zero.
+Pressing R SHALL start a new run with a new random seed at any time, on a board or on the map screen. Any queued playback, map screen and banner SHALL be discarded, and the HUD SHALL show the new run's gold and hint charges.
 
 #### Scenario: Restart from the map
 - **WHEN** the player presses R on the map screen
-- **THEN** a new run's first board is shown, with floor 1 and full health
+- **THEN** a new run's first board is shown, with floor 1, full health, 0 gold and 2 hint charges
 
 #### Scenario: Restart mid-room
 - **WHEN** the player presses R on a deeper floor during play
