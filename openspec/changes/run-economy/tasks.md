@@ -76,7 +76,10 @@ Findings:
 
 ## 6. Hosted verification
 
-- [ ] 6.1 Push `feature/run-economy` and open a pull request into `develop`. Verify that all three CI jobs pass.
+- [x] 6.1 Push `feature/run-economy` and open a pull request into `develop`. Verify that all three CI jobs pass.
+  - PR #14. First push: fmt/clippy 34s, test 1m39s, web build 47s.
+  - Greptile raised two P2 comments, both fixed: the README's `play_run` example lacked the `hints` argument; and the hint key's rules lacked tests, so they now live in `press_hint` and `clear_hint`, tested through a run and a single board.
+  - After the fix: fmt/clippy 34s, test 1m47s, web build 46s.
 
 ## Workflow follow-up
 
