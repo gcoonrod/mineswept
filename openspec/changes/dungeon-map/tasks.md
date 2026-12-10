@@ -38,7 +38,7 @@
 
 ## 4. Hosted verification
 
-- [ ] 4.1 Push `feature/dungeon-map` and open a pull request into `develop`. Verify that all three CI jobs pass and that the warm run stays under 5 minutes.
+- [x] 4.1 Push `feature/dungeon-map` and open a pull request into `develop`. Verify that all three CI jobs pass and that the warm run stays under 5 minutes. (PR #10: fmt, clippy 27s; test 1m33s; web build 46s.)
 
 ## Workflow follow-up
 
