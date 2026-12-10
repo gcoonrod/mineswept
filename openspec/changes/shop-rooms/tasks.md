@@ -96,4 +96,6 @@ Findings:
   - Seed 0, `solve enter:3 solve enter:3 solve buy:hint hud enter:2 key:h solve enter:1 solve enter:2 solve hud state`:
     - after the floor-3 shop, the HUD showed `Gold 15   Hints 3`;
     - the run ended "Dungeon cleared!" with `Health 3/3   Gold 45   Hints 2` on floor 6's 106-mine board.
-- [ ] 6.3 Push `feature/shop-rooms` and open a pull request into `develop`. Verify that all three CI jobs pass.
+- [x] 6.3 Push `feature/shop-rooms` and open a pull request into `develop`. Verify that all three CI jobs pass.
+  - PR #15: fmt/clippy 26s, test 1m35s, web build 51s.
+  - Greptile approved with no comments.
