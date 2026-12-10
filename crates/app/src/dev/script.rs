@@ -35,7 +35,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PrimaryWindow, WindowRef};
 use mineswept_core::{Action, BoardStatus, Pos, TileView};
 use mineswept_run::{MapPos, MapTile, MapView, RoomKind};
-use mineswept_solver::analyse;
+use mineswept_solver::{HintKind, analyse, hint};
 
 use crate::anim::{EventQueue, RoomPause};
 use crate::game::Game;
@@ -76,6 +76,8 @@ struct Script {
     ops: VecDeque<Op>,
     wait: f32,
     pointer: Vec2,
+    /// The moves `solve` sent last, to stop if it would repeat them.
+    last_solve: Vec<Action>,
 }
 
 pub fn plugin(app: &mut App) {
@@ -88,6 +90,7 @@ pub fn plugin(app: &mut App) {
                 ops: ops.into(),
                 wait: WARMUP_SECONDS,
                 pointer: Vec2::ZERO,
+                last_solve: Vec::new(),
             })
             .add_systems(
                 Update,
@@ -227,7 +230,9 @@ fn board_dump(tiles: &Query<(&Tile, &Shown)>, labels: &Query<&Text2d>, height: u
 }
 
 /// The solver's next moves on `game`'s board: every proven-safe hidden
-/// tile, or else its recommended guess. None once the board is finished.
+/// tile, or else the hint's move (unflagging a wrong flag, or the safest
+/// guess). A hinted tile that is flagged is unflagged first. None once the
+/// board is finished.
 fn solver_moves(game: &Game) -> Vec<Action> {
     let view = game.board_view();
     if matches!(view.status(), BoardStatus::Won | BoardStatus::Lost) {
@@ -242,9 +247,15 @@ fn solver_moves(game: &Game) -> Vec<Action> {
     if !safe.is_empty() {
         return safe;
     }
-    analysis
-        .recommend()
-        .map_or_else(Vec::new, |guess| vec![Action::Reveal(guess.pos)])
+    let Some(next) = hint(view) else {
+        return Vec::new();
+    };
+    match (next.kind, view.tile(next.pos)) {
+        (HintKind::WrongFlag, _) | (_, Some(TileView::Flagged)) => {
+            vec![Action::ToggleFlag(next.pos)]
+        }
+        _ => vec![Action::Reveal(next.pos)],
+    }
 }
 
 #[expect(clippy::too_many_lines, reason = "one short match arm per script step")]
@@ -315,8 +326,15 @@ fn run_script(
         }
         Op::Solve => {
             let moves = solver_moves(&game);
-            if *state.get() == AppState::Playing && !moves.is_empty() {
-                actions.write_batch(moves.into_iter().map(PlayerAction));
+            if *state.get() != AppState::Playing || moves.is_empty() {
+                script.last_solve.clear();
+            } else if moves == script.last_solve {
+                // The same moves again: the last ones changed nothing.
+                error!("script: solve is stuck, repeating {moves:?}");
+                exit.write(AppExit::error());
+            } else {
+                actions.write_batch(moves.iter().copied().map(PlayerAction));
+                script.last_solve = moves;
                 script.ops.push_front(Op::Solve);
             }
         }
@@ -461,6 +479,46 @@ mod tests {
              ## ## o1 ## ##\n\
              current 0,2"
         );
+    }
+
+    #[test]
+    fn solve_unflags_before_revealing() {
+        let mut game = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 1);
+        let centre = Pos::new(4, 4);
+        game.act(Action::ToggleFlag(centre)).unwrap();
+        assert_eq!(solver_moves(&game), [Action::ToggleFlag(centre)]);
+        game.act(Action::ToggleFlag(centre)).unwrap();
+        assert_eq!(solver_moves(&game), [Action::Reveal(centre)]);
+    }
+
+    #[test]
+    fn solve_never_reveals_a_flag() {
+        // Flag every hidden tile after the first reveal: each move must
+        // then be an unflag, never a refused reveal.
+        let mut game = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 3);
+        game.act(Action::Reveal(Pos::new(4, 4))).unwrap();
+        let hidden: Vec<Pos> = game
+            .board_view()
+            .tiles()
+            .filter(|&(_, tile)| tile == TileView::Hidden)
+            .map(|(at, _)| at)
+            .collect();
+        for at in hidden {
+            game.act(Action::ToggleFlag(at)).unwrap();
+        }
+        for _ in 0..200 {
+            let moves = solver_moves(&game);
+            if moves.is_empty() {
+                break;
+            }
+            for action in moves {
+                if let Action::Reveal(at) = action {
+                    assert_ne!(game.board_view().tile(at), Some(TileView::Flagged));
+                }
+                let _ = game.act(action);
+            }
+        }
+        assert_ne!(game.board_view().status(), BoardStatus::InProgress);
     }
 
     #[test]
