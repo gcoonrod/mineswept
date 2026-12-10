@@ -427,5 +427,5 @@ Third-party actions are pinned to commit SHAs, with the release tag in a comment
 - **Branching:** git-flow. Work happens on `feature/<change-name>` branches off
   `develop`; releases are cut on `release/x.y.z`, merged to `main` and tagged.
 - **Versioning:** [semver](https://semver.org/), `0.x` until the save format is stable.
-  `develop` carries the next release's version with a `-dev` suffix (now `0.3.0-dev`);
+  `develop` carries the next release's version with a `-dev` suffix (now `0.4.0-dev`);
   the release branch drops the suffix.
