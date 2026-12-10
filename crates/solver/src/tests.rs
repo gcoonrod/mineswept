@@ -356,3 +356,128 @@ const PINNED: [u64; 4] = [
     0x3fec_0e1f_c780_e1fb,
     0x3fbc_3f8f_01c3_f8f0,
 ];
+
+mod detonated_mines {
+    use mineswept_core::MineHits;
+
+    use super::*;
+    use crate::{HintKind, hint};
+
+    #[test]
+    fn one_beside_a_detonated_mine() {
+        // The 1's only mine is detonated, so its other neighbour is safe.
+        let snapshot = Snapshot::from_layout("*.#\n...\n###", &[(0, 0)]);
+        let analysis = analyse_snapshot(&snapshot, SEARCH_BUDGET);
+        assert!(analysis.is_exact());
+        assert_eq!(analysis.tile(pos(0, 0)), None);
+        assert_eq!(analysis.tile(pos(2, 0)), Some(Knowledge::Safe));
+        for x in 0..3 {
+            assert_eq!(analysis.tile(pos(x, 2)), Some(Knowledge::Safe));
+        }
+        check_against_brute(&snapshot, "1 beside *");
+    }
+
+    /// Views of surviving boards played by random reveals, mines included.
+    fn surviving_views(
+        config: BoardConfig,
+        seeds: std::ops::Range<u64>,
+    ) -> Vec<(String, Snapshot)> {
+        let mut views = Vec::new();
+        for seed in seeds {
+            let mut board = Board::with_mine_hits(config, seed, MineHits::Survive).unwrap();
+            let mut rng = GameRng::new(seed ^ 0xb00b);
+            board
+                .apply(Action::Reveal(pos(config.width / 2, config.height / 2)))
+                .unwrap();
+            let mut step = 0;
+            while board.status() == BoardStatus::InProgress {
+                views.push((
+                    format!("seed {seed} step {step}"),
+                    Snapshot::from_view(board.view()).unwrap(),
+                ));
+                let hidden: Vec<Pos> = board
+                    .view()
+                    .tiles()
+                    .filter(|&(_, tile)| tile == TileView::Hidden)
+                    .map(|(p, _)| p)
+                    .collect();
+                let pick = hidden[usize::try_from(rng.below(hidden.len() as u64)).unwrap()];
+                board.apply(Action::Reveal(pick)).unwrap();
+                step += 1;
+            }
+        }
+        views
+    }
+
+    #[test]
+    fn matches_brute_force_with_detonated_mines() {
+        let mut with_mines = 0;
+        for (config, seeds) in [
+            (BoardConfig::new(5, 5, 5), 0..300),
+            (BoardConfig::new(6, 4, 6), 0..200),
+        ] {
+            for (label, snapshot) in surviving_views(config, seeds) {
+                check_against_brute(&snapshot, &label);
+                let analysis = analyse_snapshot(&snapshot, SEARCH_BUDGET);
+                for (index, cell) in snapshot.cells.iter().enumerate() {
+                    if *cell == crate::constraints::Cell::Mine {
+                        assert_eq!(analysis.tiles[index], None, "{label}");
+                    }
+                }
+                if snapshot.cells.contains(&crate::constraints::Cell::Mine) {
+                    with_mines += 1;
+                }
+            }
+        }
+        assert!(
+            with_mines > 300,
+            "only {with_mines} views with detonated mines"
+        );
+    }
+
+    /// Plays surviving 9×9 boards by proven moves and recommended guesses.
+    /// Every proof holds, and neither recommendations nor hints point at a
+    /// detonated tile.
+    #[test]
+    fn sound_on_surviving_boards() {
+        let config = BoardConfig::new(9, 9, 10);
+        let mut hits = 0;
+        for seed in 0..1000 {
+            let mut board = Board::with_mine_hits(config, seed, MineHits::Survive).unwrap();
+            while let Some(next) = analyse(board.view()).recommend() {
+                let analysis = analyse(board.view());
+                for safe in analysis.safe_tiles() {
+                    let mut copy = board.clone();
+                    copy.apply(Action::Reveal(safe)).unwrap();
+                    assert_eq!(
+                        copy.view().mines_hit(),
+                        board.view().mines_hit(),
+                        "seed {seed}: {safe}"
+                    );
+                }
+                for mine in analysis.mines() {
+                    let mut copy = board.clone();
+                    copy.apply(Action::Reveal(mine)).unwrap();
+                    assert_eq!(
+                        copy.view().mines_hit(),
+                        board.view().mines_hit() + 1,
+                        "seed {seed}: {mine}"
+                    );
+                }
+                assert_ne!(board.view().tile(next.pos), Some(TileView::Detonated));
+                if let Some(given) = hint(board.view()) {
+                    assert_ne!(board.view().tile(given.pos), Some(TileView::Detonated));
+                    if given.kind == HintKind::Safe {
+                        let mut copy = board.clone();
+                        copy.apply(Action::Reveal(given.pos)).unwrap();
+                        assert_eq!(copy.view().mines_hit(), board.view().mines_hit());
+                    }
+                }
+                board.apply(Action::Reveal(next.pos)).unwrap();
+            }
+            assert_eq!(board.status(), BoardStatus::Won, "seed {seed}");
+            hits += board.view().mines_hit();
+        }
+        assert!(hits > 20, "only {hits} mines hit");
+    }
+}

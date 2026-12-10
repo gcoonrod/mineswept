@@ -16,7 +16,8 @@ pub enum TileView {
     Flagged,
     /// An uncovered safe tile showing its count of neighbouring mines.
     Revealed(u8),
-    /// The uncovered mine that lost the game.
+    /// An uncovered mine: the one that lost the game or, on a board that
+    /// survives mine hits, any mine revealed so far.
     Detonated,
 }
 
@@ -59,6 +60,13 @@ impl<'a> BoardView<'a> {
     #[must_use]
     pub const fn status(&self) -> BoardStatus {
         self.board.status()
+    }
+
+    /// Number of mines detonated so far on a board that survives mine hits;
+    /// always 0 on an ordinary board.
+    #[must_use]
+    pub const fn mines_hit(&self) -> u32 {
+        self.board.mines_hit()
     }
 
     /// What the player sees at `pos`, or `None` if it is off the board.

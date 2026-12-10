@@ -704,3 +704,111 @@ mod properties {
         }
     }
 }
+
+mod surviving_mine_hits {
+    use super::*;
+    use crate::MineHits;
+
+    #[test]
+    fn survive_a_mine() {
+        let mut board = Board::surviving_layout(4, 4, &[p(0, 0), p(3, 3)]);
+        let events = board.apply(Action::Reveal(p(0, 0))).unwrap();
+        assert_eq!(events, vec![GameEvent::MineHit { pos: p(0, 0) }]);
+        assert_eq!(board.view().tile(p(0, 0)), Some(TileView::Detonated));
+        assert_eq!(board.status(), BoardStatus::InProgress);
+        assert_eq!(board.view().mines_hit(), 1);
+        assert!(board.view().game_over().is_none());
+    }
+
+    #[test]
+    fn detonated_mine_cannot_be_flagged_or_revealed() {
+        let mut board = Board::surviving_layout(4, 4, &[p(0, 0)]);
+        board.apply(Action::Reveal(p(0, 0))).unwrap();
+        assert_rejected(
+            &mut board,
+            Action::ToggleFlag(p(0, 0)),
+            Rejection::AlreadyRevealed(p(0, 0)),
+        );
+        assert_rejected(
+            &mut board,
+            Action::Reveal(p(0, 0)),
+            Rejection::AlreadyRevealed(p(0, 0)),
+        );
+    }
+
+    #[test]
+    fn chord_beside_a_detonated_mine() {
+        // . . .     (1,1) shows 1: its only mine is (0,0), detonated.
+        // . 1 .
+        let mut board = Board::surviving_layout(4, 4, &[p(0, 0)]);
+        board.apply(Action::Reveal(p(0, 0))).unwrap();
+        board.apply(Action::Reveal(p(1, 1))).unwrap();
+        let events = board.apply(Action::Chord(p(1, 1))).unwrap();
+        assert!(events.contains(&GameEvent::TileRevealed {
+            pos: p(2, 2),
+            value: 0
+        }));
+        assert_eq!(board.status(), BoardStatus::Won);
+    }
+
+    #[test]
+    fn chord_into_two_mines() {
+        // Mines at (0,0) and (2,0); (1,1) shows 2. Flags on the safe (0,1)
+        // and (2,1): the chord reveals both mines.
+        let mut board = Board::surviving_layout(5, 5, &[p(0, 0), p(2, 0)]);
+        board.apply(Action::Reveal(p(1, 1))).unwrap();
+        board.apply(Action::ToggleFlag(p(0, 1))).unwrap();
+        board.apply(Action::ToggleFlag(p(2, 1))).unwrap();
+        let events = board.apply(Action::Chord(p(1, 1))).unwrap();
+        let hits: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::MineHit { .. }))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                &GameEvent::MineHit { pos: p(0, 0) },
+                &GameEvent::MineHit { pos: p(2, 0) }
+            ]
+        );
+        assert!(events.contains(&GameEvent::TileRevealed {
+            pos: p(1, 0),
+            value: 2
+        }));
+        assert_eq!(board.status(), BoardStatus::InProgress);
+        assert_eq!(board.view().mines_hit(), 2);
+    }
+
+    #[test]
+    fn win_with_mines_hit() {
+        let mut board = Board::surviving_layout(5, 5, &[p(0, 0), p(4, 0), p(4, 4)]);
+        board.apply(Action::Reveal(p(0, 0))).unwrap();
+        board.apply(Action::Reveal(p(4, 0))).unwrap();
+        let events = board.apply(Action::Reveal(p(2, 2))).unwrap();
+        assert_eq!(events.last(), Some(&GameEvent::GameWon));
+        assert_eq!(board.status(), BoardStatus::Won);
+        assert_eq!(board.view().mines_hit(), 2);
+    }
+
+    #[test]
+    fn ordinary_boards_still_lose() {
+        let board = Board::new(BoardConfig::new(9, 9, 10), 1).unwrap();
+        assert_eq!(board.mine_hits(), MineHits::Lose);
+        let mut board = Board::from_layout(4, 4, &[p(0, 0)]);
+        let events = board.apply(Action::Reveal(p(0, 0))).unwrap();
+        assert!(matches!(events[1], GameEvent::GameLost { .. }));
+        assert_eq!(board.status(), BoardStatus::Lost);
+        assert_eq!(board.view().mines_hit(), 0);
+    }
+
+    #[test]
+    fn same_mines_either_way() {
+        let config = BoardConfig::new(16, 16, 40);
+        for seed in 0..50 {
+            let ordinary = started(config, seed, p(8, 8));
+            let mut surviving = Board::with_mine_hits(config, seed, MineHits::Survive).unwrap();
+            surviving.apply(Action::Reveal(p(8, 8))).unwrap();
+            assert_eq!(mine_layout(&ordinary), mine_layout(&surviving));
+        }
+    }
+}

@@ -40,7 +40,9 @@ pub enum GameEvent {
         /// Whether the tile is flagged now.
         flagged: bool,
     },
-    /// The player uncovered a mine. Always followed by [`GameEvent::GameLost`].
+    /// The player uncovered a mine. On an ordinary board it is followed by
+    /// [`GameEvent::GameLost`]; on a board that survives mine hits
+    /// ([`MineHits::Survive`](crate::MineHits::Survive)) play goes on.
     MineHit {
         /// The mine that was uncovered.
         pos: Pos,
