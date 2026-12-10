@@ -1,13 +1,15 @@
 //! Mineswept, rendered with Bevy.
 //!
-//! The game rules live in `mineswept-core`; this crate only shows them:
+//! The game rules live in `mineswept-core` and `mineswept-run`; this crate
+//! only shows them:
 //!
-//! - the whole [`Board`] lives in the [`Game`] resource, the only source of
-//!   truth;
-//! - clicks become [`PlayerAction`] messages, applied to the board;
-//! - the board's events are queued and played back as animation
-//!   ([`anim`]);
-//! - tile entities are a view, changed only by played events ([`view`]).
+//! - the whole run (or, as a developer option, a single board) lives in the
+//!   [`Game`] resource, the only source of truth;
+//! - clicks become [`PlayerAction`] and [`ChooseRoom`] messages, applied to
+//!   the run;
+//! - the run's events are queued and played back as animation ([`anim`]);
+//! - tile and map entities are a view, changed only by played events
+//!   ([`view`], [`map_view`]).
 
 #![allow(
     clippy::needless_pass_by_value, // Bevy system params are passed by value
@@ -20,37 +22,36 @@ mod camera;
 mod config;
 #[cfg(feature = "dev")]
 mod dev;
+mod game;
 mod hint;
 mod hud;
 mod input;
+mod map_view;
 mod view;
 
 use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::sprite::{SpritePickingMode, SpritePickingSettings};
-use mineswept_core::{Action, Board};
+use mineswept_core::Action;
 
 use crate::config::Settings;
+use crate::game::Game;
 
-/// Screen flow. v0.3's run states will grow from this.
+/// Screen flow.
 #[derive(States, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum AppState {
-    /// A board is being played.
+    /// A board is being played: a run's room, or a single board.
     #[default]
     Playing,
-    /// The last board's final event has been played.
+    /// A room was cleared: the map is shown, to choose the next room.
+    Map,
+    /// The run (or single board) is over, and its final event has played.
     GameOver,
 }
 
-/// The single source of truth: the core board.
-#[derive(Resource)]
-struct Game {
-    board: Board,
-}
-
-/// How the last board ended (`true` for a win), set when its final event is
-/// played.
+/// How the run or single board ended (`true` for a win), set when its final
+/// event is played.
 #[derive(Resource, Default)]
 struct Outcome(Option<bool>);
 
@@ -58,7 +59,11 @@ struct Outcome(Option<bool>);
 #[derive(Message, Debug, Clone, Copy)]
 struct PlayerAction(Action);
 
-/// A request to throw away the board and start a new one.
+/// The player chose the room in this column on the next floor.
+#[derive(Message, Debug, Clone, Copy)]
+struct ChooseRoom(usize);
+
+/// A request to throw away the run (or board) and start a new one.
 #[derive(Message, Debug, Clone, Copy)]
 struct NewGame {
     seed: u64,
@@ -99,17 +104,16 @@ fn main() -> AppExit {
         ..default()
     })
     .insert_resource(settings)
-    .insert_resource(Game {
-        board: Board::new(settings.board, settings.first_seed)
-            .expect("board settings are validated"),
-    })
+    .insert_resource(Game::new(settings.single_board, settings.first_seed))
     .init_state::<AppState>()
     .init_resource::<Outcome>()
     .init_resource::<ClickLatency>()
     .add_message::<PlayerAction>()
+    .add_message::<ChooseRoom>()
     .add_message::<NewGame>()
     .add_plugins((
         view::plugin,
+        map_view::plugin,
         camera::plugin,
         anim::plugin,
         input::plugin,
@@ -129,6 +133,7 @@ fn main() -> AppExit {
         (
             start_new_game,
             apply_actions.run_if(in_state(AppState::Playing)),
+            apply_room_choice.run_if(in_state(AppState::Map)),
         )
             .chain(),
     );
@@ -137,13 +142,14 @@ fn main() -> AppExit {
     app.run()
 }
 
-/// Replaces the board and resets everything derived from it.
+/// Replaces the run (or board) and resets everything derived from it.
 fn start_new_game(
     mut requests: MessageReader<NewGame>,
     settings: Res<Settings>,
     mut game: ResMut<Game>,
     mut outcome: ResMut<Outcome>,
     mut queue: ResMut<anim::EventQueue>,
+    mut pause: ResMut<anim::RoomPause>,
     mut latency: ResMut<ClickLatency>,
     mut next_state: ResMut<NextState<AppState>>,
     mut commands: Commands,
@@ -152,19 +158,26 @@ fn start_new_game(
     let Some(request) = requests.read().last() else {
         return;
     };
-    game.board = Board::new(settings.board, request.seed).expect("board settings are validated");
+    *game = Game::new(settings.single_board, request.seed);
     outcome.0 = None;
     queue.clear();
+    pause.0 = None;
     latency.clicked = None;
     for tile in &tiles {
         commands.entity(tile).despawn();
     }
-    view::spawn_board(&mut commands, &game.board);
+    view::spawn_board(&mut commands, game.board_view());
     next_state.set(AppState::Playing);
-    info!("new board, seed {}", request.seed);
+    let what = if game.run_view().is_some() {
+        "run"
+    } else {
+        "board"
+    };
+    info!("new {what}, seed {}", request.seed);
 }
 
-/// Applies player actions to the board and queues the resulting events.
+/// Applies player actions to the current board and queues the resulting
+/// events.
 fn apply_actions(
     mut actions: MessageReader<PlayerAction>,
     mut game: ResMut<Game>,
@@ -172,13 +185,27 @@ fn apply_actions(
     mut latency: ResMut<ClickLatency>,
 ) {
     for PlayerAction(action) in actions.read() {
-        match game.board.apply(*action) {
+        match game.act(*action) {
             Ok(events) => queue.push_batch(events),
             Err(rejection) => {
                 // Nothing will change on screen, so there is no latency to measure.
                 latency.clicked = None;
                 debug!("refused {action:?}: {rejection}");
             }
+        }
+    }
+}
+
+/// Enters the rooms the player chooses on the map, and queues the events.
+fn apply_room_choice(
+    mut choices: MessageReader<ChooseRoom>,
+    mut game: ResMut<Game>,
+    mut queue: ResMut<anim::EventQueue>,
+) {
+    for ChooseRoom(column) in choices.read() {
+        match game.enter(*column) {
+            Ok(events) => queue.push_batch(events),
+            Err(rejection) => info!("refused room in column {column}: {rejection}"),
         }
     }
 }

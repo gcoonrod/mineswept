@@ -1,16 +1,25 @@
 //! Scripted runs: drive and inspect the game without a person at the mouse.
 //!
 //! `MINESWEPT_SCRIPT` holds space-separated steps, run in order, each once
-//! event playback is idle. The game exits after the last step.
+//! event playback is idle (the pause on a cleared room counts as playback).
+//! The game exits after the last step.
 //!
 //! - `rX,Y` / `fX,Y` / `cX,Y`: send a reveal / flag toggle / chord directly
 //! - `LX,Y` / `RX,Y` / `MX,Y`: click tile (X,Y) with the left / right / middle
 //!   button, through the same pointer handling a player uses
 //! - `key:r` / `key:h`: press the restart / hint key
+//! - `enter:C`: choose the room in column C on the next floor directly
+//! - `pick:C`: click that room on the map screen, through pointer handling
+//! - `solve`: play the solver's moves until the current board is won or the
+//!   game is over
 //! - `dump`: log the tiles as drawn, as a text grid: `#` hidden, `F` flagged,
-//!   `.` empty, digits, `*` mine, `X` wrong flag
+//!   `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the
+//!   map instead, top floor first, two characters a room: `##` fogged, `??`
+//!   fogged and reachable, `o3` / `e1` an entered ordinary / elite room and
+//!   its danger number; then the current room
 //! - `hud`: log the HUD and banner text
-//! - `state`: log whether the game is playing or over
+//! - `state`: log whether a board is played (`Playing`), the map is shown
+//!   (`Map`), or the game is over (`GameOver`)
 //! - `shot:PATH`: save a screenshot to PATH and wait until it is written
 //!
 //! An unknown or malformed step stops the run with an error naming it.
@@ -24,12 +33,15 @@ use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PrimaryWindow, WindowRef};
-use mineswept_core::{Action, Pos};
+use mineswept_core::{Action, BoardStatus, Pos, TileView};
+use mineswept_run::{MapPos, MapTile, MapView, RoomKind};
+use mineswept_solver::analyse;
 
-use crate::anim::EventQueue;
-use crate::config::Settings;
+use crate::anim::{EventQueue, RoomPause};
+use crate::game::Game;
+use crate::map_view::MapRoom;
 use crate::view::{Shown, Tile, TileIndex};
-use crate::{AppState, PlayerAction};
+use crate::{AppState, ChooseRoom, PlayerAction};
 
 /// Keys a script can press; released again on the next frame.
 const SCRIPT_KEYS: [KeyCode; 2] = [KeyCode::KeyR, KeyCode::KeyH];
@@ -44,7 +56,11 @@ const WARMUP_SECONDS: f32 = 2.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Op {
     Act(Action),
+    Enter(usize),
+    Solve,
     PointerMove(Pos),
+    /// Move the pointer to the room in this column on the next floor.
+    PointerMoveRoom(usize),
     PointerPress(PointerButton),
     PointerRelease(PointerButton),
     PressKey(KeyCode),
@@ -108,7 +124,19 @@ fn parse_step(token: &str) -> Option<Vec<Op>> {
         let path = PathBuf::from(path);
         return Some(vec![Op::Shot(path.clone()), Op::AwaitFile(path)]);
     }
+    if let Some(column) = token.strip_prefix("enter:") {
+        return Some(vec![Op::Enter(column.parse().ok()?)]);
+    }
+    if let Some(column) = token.strip_prefix("pick:") {
+        let button = PointerButton::Primary;
+        return Some(vec![
+            Op::PointerMoveRoom(column.parse().ok()?),
+            Op::PointerPress(button),
+            Op::PointerRelease(button),
+        ]);
+    }
     match token {
+        "solve" => return Some(vec![Op::Solve]),
         "key:r" => return Some(vec![Op::PressKey(KeyCode::KeyR)]),
         "key:h" => return Some(vec![Op::PressKey(KeyCode::KeyH)]),
         "dump" => return Some(vec![Op::Dump]),
@@ -139,18 +167,89 @@ fn parse_pos(text: &str) -> Option<Pos> {
     Some(Pos::new(x.parse().ok()?, y.parse().ok()?))
 }
 
-/// What the inspection steps read.
+/// What the inspection steps, and the steps that depend on the game, read.
 #[derive(SystemParam)]
 struct Inspect<'w, 's> {
     tiles: Query<'w, 's, (&'static Tile, &'static Shown)>,
     labels: Query<'w, 's, &'static Text2d>,
+    rooms: Query<'w, 's, (Entity, &'static MapRoom)>,
     state: Res<'w, State<AppState>>,
     ui_texts: Query<'w, 's, &'static Text>,
+    game: Res<'w, Game>,
+    pause: Res<'w, RoomPause>,
 }
 
+/// The map as the player sees it, as text: see the module docs.
+fn map_dump(map: MapView<'_>) -> String {
+    let reachable: Vec<MapPos> = map.reachable().collect();
+    let mut lines = Vec::new();
+    for floor in (0..map.floors()).rev() {
+        let mut line = String::new();
+        for column in 0..map.width() {
+            let pos = MapPos::new(floor, column);
+            let room = match map.tile(pos) {
+                MapTile::Fogged if reachable.contains(&pos) => "??".to_owned(),
+                MapTile::Fogged => "##".to_owned(),
+                MapTile::Entered { kind, danger } => {
+                    let kind = if kind == RoomKind::Elite { 'e' } else { 'o' };
+                    format!("{kind}{danger}")
+                }
+            };
+            if column > 0 {
+                line.push(' ');
+            }
+            line.push_str(&room);
+        }
+        lines.push(line);
+    }
+    let current = map.current();
+    lines.push(format!("current {},{}", current.floor, current.column));
+    lines.join("\n")
+}
+
+/// The board's tiles as drawn, as text: see the module docs.
+fn board_dump(tiles: &Query<(&Tile, &Shown)>, labels: &Query<&Text2d>, height: u16) -> String {
+    let mut rows = vec![String::new(); usize::from(height)];
+    let mut cells: Vec<_> = tiles.iter().collect();
+    cells.sort_by_key(|(tile, _)| (tile.pos.y, tile.pos.x));
+    for (tile, shown) in &cells {
+        let text = labels.get(tile.label).map_or("", |label| label.0.as_str());
+        let cell = match (shown, text) {
+            (Shown::Hidden, _) => "#",
+            (Shown::Revealed, "") => ".",
+            (_, text) => text,
+        };
+        let row = &mut rows[usize::from(tile.pos.y)];
+        row.push_str(cell);
+        row.push(' ');
+    }
+    format!("view ({} tiles):\n{}", cells.len(), rows.join("\n"))
+}
+
+/// The solver's next moves on `game`'s board: every proven-safe hidden
+/// tile, or else its recommended guess. None once the board is finished.
+fn solver_moves(game: &Game) -> Vec<Action> {
+    let view = game.board_view();
+    if matches!(view.status(), BoardStatus::Won | BoardStatus::Lost) {
+        return Vec::new();
+    }
+    let analysis = analyse(view);
+    let safe: Vec<Action> = analysis
+        .safe_tiles()
+        .filter(|&at| view.tile(at) == Some(TileView::Hidden))
+        .map(Action::Reveal)
+        .collect();
+    if !safe.is_empty() {
+        return safe;
+    }
+    analysis
+        .recommend()
+        .map_or_else(Vec::new, |guess| vec![Action::Reveal(guess.pos)])
+}
+
+#[expect(clippy::too_many_lines, reason = "one short match arm per script step")]
 fn run_script(
     time: Res<Time>,
-    settings: Res<Settings>,
     mut script: ResMut<Script>,
     queue: Res<EventQueue>,
     index: Res<TileIndex>,
@@ -158,6 +257,7 @@ fn run_script(
     camera: Single<(&Camera, &GlobalTransform)>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut actions: MessageWriter<PlayerAction>,
+    mut choices: MessageWriter<ChooseRoom>,
     mut pointer_input: MessageWriter<PointerInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut exit: MessageWriter<AppExit>,
@@ -167,8 +267,11 @@ fn run_script(
     let Inspect {
         tiles,
         labels,
+        rooms,
         state,
         ui_texts,
+        game,
+        pause,
     } = inspect;
     for key in SCRIPT_KEYS {
         keys.release(key);
@@ -177,7 +280,7 @@ fn run_script(
         script.wait -= time.delta_secs();
         return;
     }
-    if !queue.is_idle() {
+    if !queue.is_idle() || pause.0.is_some() {
         return;
     }
     let Some(op) = script.ops.pop_front() else {
@@ -191,6 +294,7 @@ fn run_script(
         .normalize(Some(*window))
         .map(NormalizedRenderTarget::Window)
         .expect("primary window exists");
+    let (camera, camera_transform) = *camera;
     let mut send = |position: Vec2, action: PointerAction| {
         pointer_input.write(PointerInput::new(
             PointerId::Mouse,
@@ -206,18 +310,39 @@ fn run_script(
         Op::Act(action) => {
             actions.write(PlayerAction(action));
         }
-        Op::PointerMove(pos) => {
-            let Some(world) = index
-                .get(pos)
-                .and_then(|entity| transforms.get(entity).ok())
-            else {
-                error!("script: tile {pos:?} is not on the board");
-                exit.write(AppExit::error());
-                return;
+        Op::Enter(column) => {
+            choices.write(ChooseRoom(column));
+        }
+        Op::Solve => {
+            let moves = solver_moves(&game);
+            if *state.get() == AppState::Playing && !moves.is_empty() {
+                actions.write_batch(moves.into_iter().map(PlayerAction));
+                script.ops.push_front(Op::Solve);
+            }
+        }
+        Op::PointerMove(_) | Op::PointerMoveRoom(_) => {
+            let target = match op {
+                Op::PointerMove(pos) => index.get(pos),
+                Op::PointerMoveRoom(column) => {
+                    let next_floor = game.run_view().map(|run| run.floor() + 1);
+                    rooms
+                        .iter()
+                        .find(|(_, room)| {
+                            Some(room.pos.floor) == next_floor && room.pos.column == column
+                        })
+                        .map(|(entity, _)| entity)
+                }
+                _ => unreachable!("matched above"),
             };
-            let (camera, camera_transform) = *camera;
-            let Ok(screen) = camera.world_to_viewport(camera_transform, world.translation()) else {
-                error!("script: tile {pos:?} is not on screen");
+            let screen = target
+                .and_then(|entity| transforms.get(entity).ok())
+                .and_then(|world| {
+                    camera
+                        .world_to_viewport(camera_transform, world.translation())
+                        .ok()
+                });
+            let Some(screen) = screen else {
+                error!("script: {op:?} targets nothing on screen");
                 exit.write(AppExit::error());
                 return;
             };
@@ -241,23 +366,15 @@ fn run_script(
                 script.wait = 0.05;
             }
         }
-        Op::Dump => {
-            let mut rows = vec![String::new(); usize::from(settings.board.height)];
-            let mut cells: Vec<_> = tiles.iter().collect();
-            cells.sort_by_key(|(tile, _)| (tile.pos.y, tile.pos.x));
-            for (tile, shown) in &cells {
-                let text = labels.get(tile.label).map_or("", |label| label.0.as_str());
-                let cell = match (shown, text) {
-                    (Shown::Hidden, _) => "#",
-                    (Shown::Revealed, "") => ".",
-                    (_, text) => text,
-                };
-                let row = &mut rows[usize::from(tile.pos.y)];
-                row.push_str(cell);
-                row.push(' ');
+        Op::Dump if *state.get() == AppState::Map => {
+            if let Some(run) = game.run_view() {
+                info!("map:\n{}", map_dump(run.map()));
             }
-            info!("view ({} tiles):\n{}", cells.len(), rows.join("\n"));
         }
+        Op::Dump => info!(
+            "{}",
+            board_dump(&tiles, &labels, game.board_view().height())
+        ),
         Op::LogState => info!("state: {:?}", state.get()),
         Op::LogHud => {
             for text in &ui_texts {
@@ -316,6 +433,37 @@ mod tests {
     }
 
     #[test]
+    fn run_steps() {
+        let click = PointerButton::Primary;
+        assert_eq!(
+            parse_script("solve enter:3 pick:1"),
+            Ok(vec![
+                Op::Solve,
+                Op::Enter(3),
+                Op::PointerMoveRoom(1),
+                Op::PointerPress(click),
+                Op::PointerRelease(click),
+            ])
+        );
+    }
+
+    #[test]
+    fn map_dump_shows_only_entered_rooms() {
+        // Seed 0's map has its only floor-2 elite above the start room.
+        let run = mineswept_run::Run::new(0);
+        assert_eq!(
+            map_dump(run.view().map()),
+            "## ## ## ## ##\n\
+             ## ## ## ## ##\n\
+             ## ## ## ## ##\n\
+             ## ## ## ## ##\n\
+             ## ?? ?? ?? ##\n\
+             ## ## o1 ## ##\n\
+             current 0,2"
+        );
+    }
+
+    #[test]
     fn screenshot_waits_for_its_file() {
         let path = PathBuf::from("/tmp/a.png");
         assert_eq!(
@@ -339,7 +487,8 @@ mod tests {
     #[test]
     fn unknown_steps_are_named() {
         for step in [
-            "jump", "r4", "r4,x", "x4,2", "L-1,0", "shot:", "key:q", "é1,1",
+            "jump", "r4", "r4,x", "x4,2", "L-1,0", "shot:", "key:q", "é1,1", "enter:", "enter:x",
+            "pick:-1", "solve:2",
         ] {
             let error = parse_script(&format!("dump {step}")).unwrap_err();
             assert!(error.contains(&format!("{step:?}")), "{step}: {error}");

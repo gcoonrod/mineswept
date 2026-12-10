@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use mineswept_core::{Action, Pos, TileView};
 
 use crate::config::fresh_seed;
+use crate::game::Game;
 use crate::view::Tile;
-use crate::{ClickLatency, Game, NewGame, PlayerAction};
+use crate::{ClickLatency, NewGame, PlayerAction};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, restart_on_key);
@@ -39,12 +40,12 @@ pub fn on_tile_click(
     let Ok(tile) = tiles.get(click.entity) else {
         return;
     };
-    let action = click_action(click.button, game.board.view().tile(tile.pos), tile.pos);
+    let action = click_action(click.button, game.board_view().tile(tile.pos), tile.pos);
     latency.clicked = Some((real_time.elapsed(), frame_count.0));
     actions.write(PlayerAction(action));
 }
 
-/// R starts a new board with a fresh seed, at any time.
+/// R starts a new run (or single board) with a fresh seed, at any time.
 pub fn restart_on_key(keys: Res<ButtonInput<KeyCode>>, mut new_game: MessageWriter<NewGame>) {
     if keys.just_pressed(KeyCode::KeyR) {
         new_game.write(NewGame { seed: fresh_seed() });

@@ -47,17 +47,29 @@ about two minutes; incremental builds take about a second. On Linux and macOS,
 cargo run -p mineswept-app            # add --release for a faster game
 ```
 
-A 9x9 board with 10 mines and a random seed, in a 1280x800 window. Boards
-are shown at full size when they fit; when the window is too small, the view
-zooms out just enough to show the whole board below the HUD. The web build
-fills the browser page in the same way.
+The game is a run (see [Runs](#runs)) with a random seed, in a 1280x800
+window. It starts in the first room's 9x9 board with 3 health. Each mine
+you reveal costs 1 health and is drawn as detonated, and the board goes on.
+The HUD shows the floor, your health, the board's counters and the run's
+seed, and says when a room is an elite.
+
+Once a room's board is cleared, the map is shown: one row per floor, with
+floor 1 at the bottom. Rooms you haven't entered are fogged. Rooms you've
+entered show their danger number, the count of elite rooms around them;
+elites are red-violet, and the current room has a gold frame. Click one of
+the highlighted rooms above yours to enter it. Clear a room on floor 6 to
+win; at 0 health, the run is lost.
+
+Boards and the map are shown at full size when they fit; when the window is
+too small, the view zooms out just enough to show all of it below the HUD.
+The web build fills the browser page in the same way.
 
 | Input | Action |
 |---|---|
 | Left click | Reveal a hidden tile; on a revealed number, chord |
 | Right click | Flag or unflag a hidden tile |
 | Middle click | Chord: reveal around a number whose flags are all placed |
-| R | New board with a new seed, at any time |
+| R | New run with a new seed, at any time |
 | H | Hint: frame one tile and describe it in the HUD, until your next action |
 
 A hint is the first of these that exists, from the solver's analysis of what
@@ -70,7 +82,7 @@ you can see:
 | Nothing proven: the hidden, unflagged tile least likely to be a mine | amber | `hint: guess, 12% mine` |
 
 A new board's hint is its centre, since the first reveal is always safe. Hints
-are unlimited for now; the HUD counts those used on the current board.
+are unlimited for now; the HUD counts those used in the run.
 
 ## Developer tools
 
@@ -80,30 +92,35 @@ variables.
 
 | Variable | Effect |
 |---|---|
-| `MINESWEPT_SEED=N` | Seed of the first board |
-| `MINESWEPT_BOARD=W,H,M` | Every board is W by H with M mines; invalid values warn and use 9,9,10 |
+| `MINESWEPT_SEED=N` | Seed of the first run (or single board) |
+| `MINESWEPT_BOARD=W,H,M` | Play single boards, W by H with M mines, instead of runs; invalid values warn and keep runs |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
-| `MINESWEPT_NO_GUESS=1` | Every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed |
+| `MINESWEPT_NO_GUESS=1` | With `MINESWEPT_BOARD` only: every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed. Runs warn and ignore it |
 | `MINESWEPT_DIAG=1` | Logs fps and frame time, focus changes, click-to-screen latency |
 | `MINESWEPT_SCRIPT="..."` | Runs the steps below, then exits (exit code 1 on a bad step) |
 
-Script steps are separated by spaces and each runs once animation is idle:
+Script steps are separated by spaces and each runs once animation is idle
+(including the pause on a cleared room before the map):
 
 | Step | Effect |
 |---|---|
 | `rX,Y` `fX,Y` `cX,Y` | Send a reveal, flag toggle or chord on tile (X,Y) directly |
 | `LX,Y` `RX,Y` `MX,Y` | Click tile (X,Y) with the left, right or middle button, through normal pointer handling |
 | `key:r` `key:h` | Press the restart or hint key |
-| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag |
+| `solve` | Play the solver's moves until the current board is won or the game is over |
+| `enter:C` | Enter the room in column C (0 to 4) on the next floor directly |
+| `pick:C` | Click that room on the map screen, through normal pointer handling |
+| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` an entered ordinary / elite room and its danger number |
 | `hud` | Log the HUD and banner text |
-| `state` | Log whether the game is playing or over |
+| `state` | Log `Playing` (a board), `Map` or `GameOver` |
 | `shot:PATH` | Save a screenshot to PATH and wait until it is written |
 
 For example:
 
 ```
 MINESWEPT_SEED=42 MINESWEPT_SCRIPT="L4,4 dump R0,0 hud state" cargo dev
+MINESWEPT_SEED=7 MINESWEPT_SCRIPT="solve dump pick:2 hud" cargo dev
 ```
 
 Scripted runs need a GPU and a window. Over Screen Sharing, vsync follows the
@@ -214,14 +231,15 @@ Measured in a release build, from 1,000 base seeds with a central first reveal:
 | 30,16,99 | 6.44 / 40 | 7.68 ms / 53.0 ms |
 
 The `solver` agent wins every no-guess board, without a guess. In the game,
-`MINESWEPT_NO_GUESS=1` swaps each board at the player's first reveal, keeping
-any flags already placed. Player builds include the solver only for hints.
+with single boards (`MINESWEPT_BOARD`), `MINESWEPT_NO_GUESS=1` swaps each
+board at the player's first reveal, keeping any flags already placed. Player
+builds include the solver only for hints.
 
 ## Runs
 
 `mineswept-run` holds a run: a seeded descent through a dungeon map, one
-room per floor, played as one game. The game doesn't play runs yet; that
-comes with the run view.
+room per floor, played as one game. The game plays runs (see
+[Playing](#playing)).
 
 ```
 floor 6   ? ? ? ? ?

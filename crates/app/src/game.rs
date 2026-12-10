@@ -1,0 +1,166 @@
+//! What is being played: a run (the game), or a single board (a developer
+//! option). The [`Game`] resource is the only source of truth; everything
+//! on screen is a view of it.
+
+use bevy::prelude::*;
+use mineswept_core::{Action, Board, BoardConfig, BoardView};
+use mineswept_run::{Run, RunAction, RunEvent, RunView};
+
+/// A run, or a single board.
+#[derive(Debug, Clone)]
+pub enum Play {
+    Run(Run),
+    Board(Board),
+}
+
+/// The single source of truth.
+#[derive(Resource, Debug, Clone)]
+pub struct Game {
+    pub play: Play,
+}
+
+impl Game {
+    /// A new run seeded with `seed`, or a single board of `single_board`'s
+    /// size when one is given.
+    pub fn new(single_board: Option<BoardConfig>, seed: u64) -> Self {
+        let play = match single_board {
+            None => Play::Run(Run::new(seed)),
+            Some(config) => {
+                Play::Board(Board::new(config, seed).expect("board settings are validated"))
+            }
+        };
+        Self { play }
+    }
+
+    /// The board being played: the current room's, or the single board.
+    pub fn board_view(&self) -> BoardView<'_> {
+        match &self.play {
+            Play::Run(run) => run.view().board(),
+            Play::Board(board) => board.view(),
+        }
+    }
+
+    /// The run, if this is one.
+    pub fn run_view(&self) -> Option<RunView<'_>> {
+        match &self.play {
+            Play::Run(run) => Some(run.view()),
+            Play::Board(_) => None,
+        }
+    }
+
+    /// Plays a board action. A single board's events come wrapped in
+    /// [`RunEvent::Board`], so playback has one kind of event either way.
+    ///
+    /// # Errors
+    ///
+    /// Why the action was refused.
+    pub fn act(&mut self, action: Action) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::Board(action))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(board) => board
+                .apply(action)
+                .map(|events| events.into_iter().map(RunEvent::Board).collect())
+                .map_err(|rejection| rejection.to_string()),
+        }
+    }
+
+    /// Enters the room in `column` on the next floor.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it, or that a single board has no rooms.
+    pub fn enter(&mut self, column: usize) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::Enter(column))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(_) => Err("a single board has no rooms".into()),
+        }
+    }
+
+    /// The seed of the run, or of the single board.
+    pub fn seed(&self) -> u64 {
+        match &self.play {
+            Play::Run(run) => run.seed(),
+            Play::Board(board) => board.seed(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mineswept_core::{BoardStatus, GameEvent, Pos, TileView};
+    use mineswept_run::{MapPos, RunStatus};
+
+    use mineswept_solver::analyse;
+
+    use super::*;
+
+    /// Plays the solver's moves until the current board is won or the run
+    /// is lost. Returns whether the board was won.
+    fn solve(game: &mut Game) -> bool {
+        loop {
+            let view = game.board_view();
+            if view.status() == BoardStatus::Won {
+                return true;
+            }
+            let analysis = analyse(view);
+            let next = analysis
+                .safe_tiles()
+                .find(|&at| view.tile(at) == Some(TileView::Hidden))
+                .unwrap_or_else(|| analysis.recommend().unwrap().pos);
+            if game.act(Action::Reveal(next)).is_err() {
+                return false; // the run is over
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_game_is_a_run() {
+        let game = Game::new(None, 5);
+        let run = game.run_view().unwrap();
+        assert_eq!((run.floor(), run.status()), (0, RunStatus::InProgress));
+        assert_eq!(game.seed(), 5);
+        assert_eq!(
+            (game.board_view().width(), game.board_view().height()),
+            (9, 9)
+        );
+    }
+
+    #[test]
+    fn single_boards_wrap_their_events() {
+        let mut game = Game::new(Some(BoardConfig::new(5, 4, 3)), 8);
+        assert!(game.run_view().is_none());
+        assert_eq!(game.seed(), 8);
+        assert_eq!(game.board_view().width(), 5);
+        let events = game.act(Action::ToggleFlag(Pos::new(0, 0))).unwrap();
+        assert_eq!(
+            events,
+            [RunEvent::Board(GameEvent::FlagChanged {
+                pos: Pos::new(0, 0),
+                flagged: true
+            })]
+        );
+        assert!(game.act(Action::Reveal(Pos::new(0, 0))).is_err());
+        assert!(game.enter(2).is_err());
+    }
+
+    #[test]
+    fn entering_a_room() {
+        let mut game = Game::new(None, 3);
+        assert!(game.enter(2).is_err(), "the room is not cleared");
+        // The first seed whose first room the solver clears.
+        let mut seed = 3;
+        while !solve(&mut game) {
+            seed += 1;
+            game = Game::new(None, seed);
+        }
+        assert!(game.enter(0).is_err(), "column 0 is out of reach");
+        let events = game.enter(3).unwrap();
+        assert!(matches!(events[0], RunEvent::RoomEntered { .. }));
+        assert_eq!(game.run_view().unwrap().position(), MapPos::new(1, 3));
+        assert_eq!(game.board_view().status(), BoardStatus::NotStarted);
+    }
+}
