@@ -39,8 +39,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, spawn_frame)
         .add_systems(OnExit(AppState::Playing), |mut hints: ResMut<Hints>| {
             // Leaving the board (for the map or the end) ends its hint.
-            hints.shown = None;
-            hints.out_of_charges = false;
+            clear_hint(&mut hints);
         })
         .add_systems(
             Update,
@@ -74,9 +73,13 @@ pub fn hint_on_key(
     mut game: ResMut<Game>,
     mut hints: ResMut<Hints>,
 ) {
-    if !keys.just_pressed(KeyCode::KeyH) {
-        return;
+    if keys.just_pressed(KeyCode::KeyH) {
+        press_hint(&mut game, &mut hints);
     }
+}
+
+/// What pressing H does: see [`hint_on_key`].
+fn press_hint(game: &mut Game, hints: &mut Hints) {
     let Some(next) = hint(game.board_view()) else {
         return;
     };
@@ -93,11 +96,16 @@ pub fn hint_on_key(
     }
 }
 
+/// Clears the hint shown and the out-of-charges notice.
+fn clear_hint(hints: &mut Hints) {
+    hints.shown = None;
+    hints.out_of_charges = false;
+}
+
 /// Any action, even a refused one, clears the hint.
 fn clear_on_action(mut actions: MessageReader<PlayerAction>, mut hints: ResMut<Hints>) {
     if actions.read().count() > 0 {
-        hints.shown = None;
-        hints.out_of_charges = false;
+        clear_hint(&mut hints);
     }
 }
 
@@ -175,5 +183,62 @@ mod tests {
         assert_eq!(percent(0.126), "13%");
         assert_eq!(percent(1.0 / 3.0), "33%");
         assert_eq!(percent(0.996), ">99%");
+    }
+
+    fn charges(game: &Game) -> u8 {
+        game.run_view().unwrap().hint_charges()
+    }
+
+    /// The hint key's rules in a run: a new hint spends a charge, the same
+    /// hint again is free, an action clears it, and with no charges left
+    /// nothing is shown until the notice is cleared.
+    #[test]
+    fn hint_key_in_a_run() {
+        let mut game = Game::new(None, 0);
+        let mut hints = Hints::default();
+
+        press_hint(&mut game, &mut hints);
+        assert!(hints.shown.is_some());
+        assert_eq!(charges(&game), 1);
+        press_hint(&mut game, &mut hints);
+        assert_eq!(charges(&game), 1, "the same hint again is free");
+
+        // After an action, the next hint is new and costs a charge.
+        let shown = hints.shown.unwrap();
+        game.act(mineswept_core::Action::Reveal(shown.pos)).unwrap();
+        clear_hint(&mut hints);
+        press_hint(&mut game, &mut hints);
+        assert!(hints.shown.is_some());
+        assert_eq!(charges(&game), 0);
+
+        game.act(mineswept_core::Action::Reveal(hints.shown.unwrap().pos))
+            .unwrap();
+        clear_hint(&mut hints);
+        press_hint(&mut game, &mut hints);
+        assert_eq!(hints.shown, None);
+        assert!(hints.out_of_charges);
+        assert_eq!(charges(&game), 0);
+
+        clear_hint(&mut hints);
+        assert!(!hints.out_of_charges);
+    }
+
+    #[test]
+    fn hint_key_on_a_single_board_is_free() {
+        let mut game = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 0);
+        let mut hints = Hints::default();
+        let mut presses = 0;
+        while presses < 4 && game.board_view().status() == mineswept_core::BoardStatus::InProgress
+            || presses == 0
+        {
+            press_hint(&mut game, &mut hints);
+            presses += 1;
+            let shown = hints.shown.expect("always a hint");
+            game.act(mineswept_core::Action::Reveal(shown.pos)).unwrap();
+            clear_hint(&mut hints);
+        }
+        assert_eq!(hints.used, presses, "every hint counted, none refused");
+        assert!(presses > 1);
+        assert!(!hints.out_of_charges);
     }
 }

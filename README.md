@@ -273,8 +273,8 @@ interval, losses and abandoned runs, how many runs ended on each floor, health
 left after a win, mines hit, elites entered, guesses, hints used and gold per
 run, and the seeds
 of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
-a base seed that run seeds are drawn from: `play_run(seed, agent, path)`
-replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+a base seed that run seeds are drawn from: `play_run(seed, agent, path, hints)`
+(with `hints` true for a run from `--hints`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
 same map and boards in the game:
 
 ```
