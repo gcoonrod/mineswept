@@ -64,7 +64,7 @@
 
 ## 6. Hosted verification
 
-- [ ] 6.1 Push `feature/run-view` and open a pull request into `develop`. Verify that all three CI jobs pass and that the warm run stays under 5 minutes.
+- [x] 6.1 Push `feature/run-view` and open a pull request into `develop`. Verify that all three CI jobs pass and that the warm run stays under 5 minutes. (PR #11: fmt, clippy 41s; test 1m23s; web build 47s, after the review fix. Greptile found that `solve` could loop forever on a flagged tile. Fixed: `solve` now follows the hint, unflagging first, and stops with an error if it would repeat its moves.)
 
 ## Workflow follow-up
 
