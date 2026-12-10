@@ -206,3 +206,39 @@ fn help_exits_0() {
     assert_eq!(output.status.code(), Some(0));
     assert!(stdout(&output).contains("mineswept-sim run"));
 }
+
+#[test]
+fn runs_prints_run_statistics() {
+    let output = sim(&[
+        "runs", "--agent", "rules", "--path", "random", "--runs", "50", "--seed", "3",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with("agent rules, path random, 50 runs, base seed 3\n"),
+        "{out}"
+    );
+    assert!(out.contains("ended on floor"), "{out}");
+    assert!(out.contains("health left after a win"), "{out}");
+}
+
+#[test]
+fn runs_default_to_the_solver_and_cautious_paths() {
+    let output = sim(&["runs", "--runs", "3"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with("agent solver, path cautious, 3 runs, base seed 0\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn runs_reject_bad_arguments() {
+    assert_usage_error(
+        &sim(&["runs", "--path", "bold"]),
+        "unknown path policy \"bold\"",
+    );
+    assert_usage_error(&sim(&["runs", "--runs", "0"]), "--runs must be at least 1");
+    assert_usage_error(&sim(&["runs", "--board", "9,9,10"]), "board");
+}

@@ -62,7 +62,9 @@ pub struct Map {
 impl Map {
     /// The map of a run seeded with `run_seed`. It depends on nothing else.
     ///
-    /// The first floor has no elites; every later floor has 1 or 2.
+    /// The first floor has no elites; every later floor has 1 or 2, with even
+    /// odds, in uniformly chosen columns. [`elite_chances`](crate::elite_chances)
+    /// restates these rules: change both together.
     #[must_use]
     #[expect(
         clippy::missing_panics_doc,
@@ -140,7 +142,7 @@ fn neighbours(pos: MapPos) -> impl Iterator<Item = MapPos> {
         .filter(move |&n| n != pos && n.on_map())
 }
 
-/// The board of an elite room on `floor`: the floor's size, with a quarter
+/// The board of an elite room on `floor`: the floor's size, with a third
 /// more mines (at least one more).
 ///
 /// # Panics
@@ -149,8 +151,8 @@ fn neighbours(pos: MapPos) -> impl Iterator<Item = MapPos> {
 #[must_use]
 pub const fn elite_config(floor: usize) -> BoardConfig {
     let ordinary = FLOORS[floor];
-    let extra = if ordinary.mines / 4 > 1 {
-        ordinary.mines / 4
+    let extra = if ordinary.mines / 3 > 1 {
+        ordinary.mines / 3
     } else {
         1
     };

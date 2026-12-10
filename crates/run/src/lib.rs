@@ -48,23 +48,26 @@ use mineswept_core::{
     Action, Board, BoardConfig, BoardStatus, BoardView, GameEvent, GameRng, MineHits, Rejection,
 };
 
+mod chances;
 mod map;
 #[cfg(test)]
 mod tests;
 
+pub use chances::elite_chances;
 pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, room_config};
 
 /// Health at the start of a run.
 pub const STARTING_HEALTH: u8 = 3;
 
 /// The ordinary board of each floor, never easier than the floor before.
-/// Elite rooms are harder: see [`elite_config`].
+/// Elite rooms are harder: see [`elite_config`]. Tuned with `mineswept-sim
+/// runs` so that its solver agent wins about half its runs.
 pub const FLOORS: [BoardConfig; 6] = [
     BoardConfig::new(9, 9, 10),
     BoardConfig::new(9, 9, 12),
-    BoardConfig::new(12, 12, 22),
-    BoardConfig::new(16, 16, 40),
-    BoardConfig::new(16, 16, 46),
+    BoardConfig::new(12, 12, 23),
+    BoardConfig::new(16, 16, 41),
+    BoardConfig::new(16, 16, 47),
     BoardConfig::new(30, 16, 99),
 ];
 

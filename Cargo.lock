@@ -3630,6 +3630,7 @@ name = "mineswept-sim"
 version = "0.3.0-dev"
 dependencies = [
  "mineswept-core",
+ "mineswept-run",
  "mineswept-solver",
 ]
 

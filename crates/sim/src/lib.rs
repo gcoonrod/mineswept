@@ -1,9 +1,11 @@
-//! Headless play of Mineswept boards.
+//! Headless play of Mineswept boards and runs.
 //!
 //! Agents ([`Agent`]) play seeded boards through the same action-in,
 //! events-out interface as the game, seeing only what a player sees. The
 //! simulator plays batches of games for statistics ([`run_batch`]) and
 //! records single games as replays ([`Replay`]) that reproduce them exactly.
+//! It also plays whole runs ([`play_run`], [`run_runs`]): an agent plays
+//! each room, and a path policy ([`PathPolicy`]) chooses the next room.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +14,7 @@ mod agents;
 mod batch;
 mod game;
 pub mod replay;
+mod runs;
 
 pub use agent::{AGENT_SALT, Agent, Move, agent_rng};
 pub use agents::{AgentKind, RandomAgent, RulesAgent, SolverAgent};
@@ -20,6 +23,10 @@ pub use game::{
     Abandoned, Boards, GameRecord, NoGuessResult, Outcome, action_limit, play, play_boards,
 };
 pub use replay::{Ending, Replay, record_text};
+pub use runs::{
+    CautiousPath, PathKind, PathPolicy, RandomPath, RunAbandoned, RunBatchReport, RunOutcome,
+    RunRecord, play_run, run_runs,
+};
 
 use mineswept_core::BoardConfig;
 
