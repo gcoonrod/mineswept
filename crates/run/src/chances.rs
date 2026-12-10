@@ -223,16 +223,29 @@ mod tests {
         let layouts = layouts(1);
         assert_eq!(layouts.len(), 15);
         assert_eq!(layouts.iter().map(|(_, w)| w).sum::<u64>(), 20);
-        let mut counts = [0_u32; MAP_WIDTH];
-        for seed in 0..20_000 {
+        // How often the generator makes each layout, over every floor
+        // after the first of 4,000 maps: 20,000 layouts.
+        let mut made: BTreeMap<Layout, u64> = BTreeMap::new();
+        for seed in 0..4_000 {
             let map = Map::generate(seed);
-            for (column, count) in counts.iter_mut().enumerate() {
-                *count += u32::from(map.kind(MapPos::new(1, column)) == RoomKind::Elite);
+            for floor in 1..FLOOR_COUNT {
+                let layout = (0..MAP_WIDTH)
+                    .filter(|&c| map.kind(MapPos::new(floor, c)) == RoomKind::Elite)
+                    .fold(0, |layout, c| layout | (1 << c));
+                *made.entry(layout).or_insert(0) += 1;
             }
         }
-        // Each column is an elite in 3 of 10 maps: (2·1 + 1·4) / 20.
-        for count in counts {
-            assert!((5_600..6_400).contains(&count), "{counts:?}");
+        let total: u64 = made.values().sum();
+        assert_eq!(made.len(), 15, "{made:?}");
+        // Each layout appears in proportion to its weight out of 20: a
+        // single elite 1,000 times per 10,000, a pair 500; within 15%.
+        for (layout, weight) in layouts {
+            let expected = total * weight / 20;
+            let count = made[&layout];
+            assert!(
+                count.abs_diff(expected) * 100 < expected * 15,
+                "{layout:05b}: {count} vs {expected}"
+            );
         }
     }
 

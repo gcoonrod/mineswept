@@ -258,7 +258,10 @@ cargo run --release -p mineswept-sim -- runs --agent rules --path random --runs 
 The agent defaults to `solver` for runs. The report gives wins with a 95%
 interval, losses and abandoned runs, how many runs ended on each floor, health
 left after a win, mines hit, elites entered and guesses per run, and the seeds
-of the first five lost runs:
+of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
+a base seed that run seeds are drawn from: `play_run(seed, agent, path)`
+replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+same map and boards in the game:
 
 ```
 agent solver, path cautious, 2000 runs, base seed 0

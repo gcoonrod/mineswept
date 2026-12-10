@@ -34,7 +34,7 @@ Nor do we know whether the danger numbers are worth reading: does choosing rooms
 
 ## Out of scope
 
-- **Run replay files.** A run is reproducible from its seed, board agent and path policy, and lost seeds are printed for replaying with `--seed`. A run replay file format can come with a saved-run card.
+- **Run replay files.** A run is reproducible from its seed, board agent and path policy, and the seeds of lost runs are printed: `play_run` replays one exactly, and `MINESWEPT_SEED` opens the same map and boards in the game. (`runs --seed` is a base seed that run seeds are drawn from, not a run seed.) A run replay file format can come with a saved-run card.
 - **Showing elite chances in the game,** for example as a map hint.
 - **Health, healing, rewards and boss boards** (v0.4 and later).
 - **Tuning with no-guess boards.** Run rooms are ordinary boards.
