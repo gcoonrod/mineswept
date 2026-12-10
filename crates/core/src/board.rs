@@ -26,6 +26,17 @@ impl BoardStatus {
     }
 }
 
+/// What revealing a mine does to a board.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MineHits {
+    /// The board is lost: the classic rule, and the default.
+    #[default]
+    Lose,
+    /// The mine is detonated and play goes on. The board is still won by
+    /// revealing every safe tile. Used by runs, where a mine costs health.
+    Survive,
+}
+
 /// The details of a finished board: every mine and every misplaced flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameOver {
@@ -75,6 +86,8 @@ pub struct Board {
     status: BoardStatus,
     flags: u32,
     revealed_safe: u32,
+    mine_hits: MineHits,
+    mines_hit: u32,
     game_over: Option<GameOver>,
 }
 
@@ -95,6 +108,36 @@ impl Board {
     /// Returns a [`ConfigError`] when `config` is not a playable board; see
     /// [`BoardConfig::validate`].
     pub fn new(config: BoardConfig, seed: u64) -> Result<Self, ConfigError> {
+        Self::with_mine_hits(config, seed, MineHits::Lose)
+    }
+
+    /// Creates a board like [`Board::new`], choosing what revealing a mine
+    /// does.
+    ///
+    /// ```
+    /// use mineswept_core::{Action, Board, BoardConfig, BoardStatus, MineHits, Pos, TileView};
+    ///
+    /// let config = BoardConfig::new(9, 9, 10);
+    /// let mut board = Board::with_mine_hits(config, 42, MineHits::Survive).unwrap();
+    /// board.apply(Action::Reveal(Pos::new(4, 4))).unwrap();
+    ///
+    /// // Reveal hidden tiles until one is a mine: the board goes on.
+    /// while board.view().mines_hit() == 0 {
+    ///     let (pos, _) = board.view().tiles().find(|&(_, t)| t == TileView::Hidden).unwrap();
+    ///     board.apply(Action::Reveal(pos)).unwrap();
+    /// }
+    /// assert!(board.view().tiles().any(|(_, t)| t == TileView::Detonated));
+    /// assert_ne!(board.status(), BoardStatus::Lost);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfigError`] when `config` is not a playable board.
+    pub fn with_mine_hits(
+        config: BoardConfig,
+        seed: u64,
+        mine_hits: MineHits,
+    ) -> Result<Self, ConfigError> {
         config.validate()?;
         let hidden = Tile {
             mine: false,
@@ -108,6 +151,8 @@ impl Board {
             status: BoardStatus::NotStarted,
             flags: 0,
             revealed_safe: 0,
+            mine_hits,
+            mines_hit: 0,
             game_over: None,
         })
     }
@@ -122,6 +167,12 @@ impl Board {
     #[must_use]
     pub const fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// What revealing a mine does to this board.
+    #[must_use]
+    pub const fn mine_hits(&self) -> MineHits {
+        self.mine_hits
     }
 
     /// Where the board is in its lifecycle.
@@ -189,6 +240,10 @@ impl Board {
         self.flags
     }
 
+    pub(crate) const fn mines_hit(&self) -> u32 {
+        self.mines_hit
+    }
+
     pub(crate) const fn game_over(&self) -> Option<&GameOver> {
         self.game_over.as_ref()
     }
@@ -235,9 +290,11 @@ impl Board {
         if tile.cover != Cover::Revealed {
             return Err(Rejection::NotRevealed(pos));
         }
+        // Flags, and mines already detonated on a board that survives them.
         let mut flags = 0_u8;
         for neighbour in self.neighbours(pos) {
-            if self.tiles[self.index_unchecked(neighbour)].cover == Cover::Flagged {
+            let other = self.tiles[self.index_unchecked(neighbour)];
+            if other.cover == Cover::Flagged || (other.cover == Cover::Revealed && other.mine) {
                 flags += 1;
             }
         }
@@ -263,13 +320,20 @@ impl Board {
         Ok(events)
     }
 
-    /// Uncovers a hidden tile: a mine loses the game, a safe tile is revealed
-    /// and, if it shows 0, flood-fills breadth-first.
+    /// Uncovers a hidden tile: a mine loses the game or, on a board that
+    /// survives mine hits, is detonated; a safe tile is revealed and, if it
+    /// shows 0, flood-fills breadth-first.
     fn uncover(&mut self, start: Pos, events: &mut Vec<GameEvent>) {
         let start_index = self.index_unchecked(start);
         if self.tiles[start_index].mine {
             self.tiles[start_index].cover = Cover::Revealed;
-            self.lose(start, events);
+            match self.mine_hits {
+                MineHits::Lose => self.lose(start, events),
+                MineHits::Survive => {
+                    self.mines_hit += 1;
+                    events.push(GameEvent::MineHit { pos: start });
+                }
+            }
             return;
         }
         let mut queue = VecDeque::new();
@@ -425,6 +489,14 @@ impl Board {
         }
         board.compute_adjacency();
         board.status = BoardStatus::InProgress;
+        board
+    }
+
+    /// Test-only: like [`Board::from_layout`], surviving mine hits.
+    #[cfg(test)]
+    pub(crate) fn surviving_layout(width: u16, height: u16, mines: &[Pos]) -> Self {
+        let mut board = Self::from_layout(width, height, mines);
+        board.mine_hits = MineHits::Survive;
         board
     }
 

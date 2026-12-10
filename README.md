@@ -25,6 +25,7 @@ crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
+  run/              mineswept-run: a seeded run of board rooms, with health
   sim/              mineswept-sim: headless play by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
@@ -32,7 +33,7 @@ scripts/
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
-engine (`core`, `solver` and `sim` now; `run` and `meta` later). Only the frontend crate (`app`)
+engine (`core`, `solver`, `run` and `sim` now; `meta` later). Only the frontend crate (`app`)
 depends on Bevy. Frontends drive the rules with actions and render the events
 they return.
 
@@ -215,6 +216,34 @@ Measured in a release build, from 1,000 base seeds with a central first reveal:
 The `solver` agent wins every no-guess board, without a guess. In the game,
 `MINESWEPT_NO_GUESS=1` swaps each board at the player's first reveal, keeping
 any flags already placed. Player builds include the solver only for hints.
+
+## Runs
+
+`mineswept-run` holds a run: a seeded descent through board rooms, one per
+floor, played as one game. The game doesn't play runs yet; that comes with
+the run view.
+
+| Floor | Board | Mines |
+|---|---|---|
+| 1 | 9x9 | 10 |
+| 2 | 9x9 | 12 |
+| 3 | 12x12 | 22 |
+| 4 | 16x16 | 40 |
+| 5 | 16x16 | 46 |
+| 6 | 30x16 | 99 |
+
+- **Health:** a run starts with 3. Each mine revealed costs 1, and the board
+  goes on with the mine shown as detonated; a detonated mine counts as a flag
+  for chording. At 0 health the run is lost.
+- **Rooms:** once a room's board is won, the player moves on to the next.
+  Clearing floor 6 wins the run.
+- **Seeds:** each room's board seed depends only on the run's seed and the
+  room's number, so a seed always gives the same boards.
+- **Replay:** the run's seed and the actions played reproduce it exactly
+  (`Run::replay`).
+
+The floor table is a first guess: in tests, the `solver` plays most runs to
+the end, so it will be tuned with simulated runs.
 
 ## Web build
 
