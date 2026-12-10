@@ -2,27 +2,31 @@
 
 ## Purpose
 
-A run is a seeded descent through rooms, played as one game: a list of board rooms that grow harder with depth, with health that mines take away. A run is won by clearing its last room and lost when its health runs out. Like a single board, a run is reproducible from its seed and the actions played.
+A run is a seeded descent through rooms, played as one game: a path across a fogged dungeon map, one board room per floor, growing harder with depth, with health that mines take away. A run is won by clearing its last room and lost when its health runs out. Like a single board, a run is reproducible from its seed and the actions played.
 
 ## Requirements
 
 ### Requirement: Run structure
-A run SHALL consist of a fixed sequence of board rooms, one per floor. Each room's board SHALL be at least as large and as dense in mines as the room before it. The run SHALL start in the first room, with every board not yet started.
+A run SHALL be a path across its map, visiting one room on each floor, in order. Each floor's ordinary board SHALL be at least as large and as dense in mines as the floor before it. The run SHALL start in the middle room of the first floor, with every board not yet started.
 
 #### Scenario: New run
 - **WHEN** a run is created from a seed
-- **THEN** it is in progress, in the first room, with full health and that room's board not yet started
+- **THEN** it is in progress, in column 2 of the first floor, with full health and that room's board not yet started
 
 #### Scenario: Harder with depth
-- **WHEN** the rooms of a run are listed
-- **THEN** no room's board has fewer tiles or a lower share of mines than the room before it
+- **WHEN** the floors' ordinary boards are listed
+- **THEN** no floor's board has fewer tiles or a lower share of mines than the floor before it
 
 ### Requirement: Room boards from the seed
-Each room's board SHALL be determined by the run's seed and the room's position in the run alone. Two runs with the same seed SHALL have the same boards, room for room, whatever actions are played.
+Each room's board SHALL be determined by the run's seed and the room's map position alone. Two runs with the same seed SHALL have the same board in the same room, whatever path led there and whatever actions were played.
 
 #### Scenario: Same seed, same boards
-- **WHEN** two runs are created with the same seed, and played differently through their first room
-- **THEN** their second rooms have the same board, with the same mines once started
+- **WHEN** two runs are created with the same seed, played differently through their first room, and both move to the same room on the second floor
+- **THEN** that room has the same board in both, with the same mines once started
+
+#### Scenario: Board independent of path
+- **WHEN** two runs with the same seed reach the same room on the third floor by different paths
+- **THEN** that room has the same board in both
 
 #### Scenario: Different seeds
 - **WHEN** two runs are created with different seeds
@@ -55,18 +59,22 @@ A run SHALL start with 3 health. Each mine revealed SHALL cost 1 health, includi
 - **THEN** the run reports two mine hits and 1 health left
 
 ### Requirement: Moving on
-When the current room's board is won, the room SHALL be cleared, and the player SHALL be able to move on to the next room. Moving on before the room is cleared SHALL be refused. Clearing the last room SHALL win the run.
+When the current room's board is won, the room SHALL be cleared, and the player SHALL be able to move on to a room reachable from it on the next floor, by naming its column. Moving on before the room is cleared, or to a room that is not reachable, SHALL be refused. Clearing a room on the last floor SHALL win the run.
 
 #### Scenario: Next room
-- **WHEN** the player wins the first room's board and then moves on
-- **THEN** the run reports the room cleared, then the second room entered, with its board not yet started
+- **WHEN** the player wins the first room's board and then moves on to column 3 of the second floor
+- **THEN** the run reports the room cleared, then that room entered, with its kind, its danger number and its board not yet started
 
 #### Scenario: Too early
 - **WHEN** the player tries to move on while the current board is still being played
 - **THEN** the action is refused and nothing changes
 
+#### Scenario: Unreachable room
+- **WHEN** the player, having cleared the room in column 2, tries to move on to column 0 or to a column outside the map
+- **THEN** the action is refused with a reason and nothing changes
+
 #### Scenario: Last room
-- **WHEN** the player wins the last room's board
+- **WHEN** the player wins the board of a room on the last floor
 - **THEN** the run reports the room cleared and the run won
 
 ### Requirement: Finished runs accept no actions
@@ -77,11 +85,11 @@ A run that is won or lost SHALL refuse every action, with a reason, and SHALL no
 - **THEN** the action is refused and the run is unchanged
 
 ### Requirement: Run view
-A run SHALL expose a view with its health, the current room's position and the number of rooms, the run's status, and the current room's board as the player sees it. The view MUST NOT reveal hidden mines.
+A run SHALL expose a view with its health, the current room's map position and the number of floors, the run's status, the player's view of the map, and the current room's board as the player sees it. The view MUST NOT reveal hidden mines, or the kinds and danger numbers of rooms not entered.
 
 #### Scenario: Reading the run
-- **WHEN** a frontend reads the view of a run in its second room with 2 health
-- **THEN** it reads room 2 of the total, 2 health, and the second board's player view
+- **WHEN** a frontend reads the view of a run on its second floor with 2 health
+- **THEN** it reads floor 2 of the total, the current column, 2 health, the fogged map, and the second room's board as the player sees it
 
 ### Requirement: Run replay
 Replaying a run's seed and the actions played SHALL reproduce the same events, in the same order, and the same final state, on every supported platform.
