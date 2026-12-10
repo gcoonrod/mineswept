@@ -72,7 +72,10 @@ Finding: cautious paths barely beat random ones (1.45 against 1.44 elites per ru
 
 ## 6. Hosted verification
 
-- [ ] 6.1 Push `feature/run-sim` and open a pull request into `develop`. Verify that all three CI jobs pass and that the warm run stays under 5 minutes.
+- [x] 6.1 Push `feature/run-sim` and open a pull request into `develop`. Verify that all three CI jobs pass and that the warm run stays under 5 minutes.
+  - PR #12. First push: fmt/clippy 36s, test 1m16s, web build 52s.
+  - Greptile raised two P2 comments, both fixed: lost run seeds replay through `play_run` or `MINESWEPT_SEED`, not `runs --seed`; and the generator test now checks all 15 layout frequencies.
+  - After the fix: fmt/clippy 1m3s, test 1m42s, web build 44s.
 
 ## Workflow follow-up
 
