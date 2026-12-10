@@ -408,6 +408,12 @@ mod tests {
         assert_eq!(flow(&RunEvent::RunWon, true), Flow::End(true));
         assert_eq!(flow(&RunEvent::RunLost, true), Flow::End(false));
         assert_eq!(flow(&RunEvent::HealthLost { health: 2 }, true), Flow::Stay);
+        let gold = RunEvent::GoldEarned {
+            amount: 10,
+            total: 10,
+        };
+        assert_eq!(flow(&gold, true), Flow::Stay);
+        assert_eq!(flow(&RunEvent::HintUsed { charges: 1 }, true), Flow::Stay);
         let entered = RunEvent::RoomEntered {
             room,
             kind: mineswept_run::RoomKind::Ordinary,

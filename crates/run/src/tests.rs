@@ -312,8 +312,8 @@ fn next_room() {
     run.health = u8::MAX; // never lose while the solver guesses
     let (_, events) = clear_room(&mut run);
     assert_eq!(
-        events.last(),
-        Some(&RunEvent::RoomCleared { room: start() })
+        events[events.len() - 2],
+        RunEvent::RoomCleared { room: start() }
     );
     let entered = run.apply(RunAction::Enter(3)).unwrap();
     let room = MapPos::new(1, 3);
@@ -371,13 +371,99 @@ fn last_room_wins_the_run() {
     jump_to(&mut run, last);
     run.health = u8::MAX;
     let (_, events) = clear_room(&mut run);
+    let gold = room_gold(&run, last);
     assert_eq!(
-        &events[events.len() - 2..],
-        [RunEvent::RoomCleared { room: last }, RunEvent::RunWon]
+        &events[events.len() - 3..],
+        [
+            RunEvent::RoomCleared { room: last },
+            RunEvent::GoldEarned {
+                amount: gold,
+                total: gold
+            },
+            RunEvent::RunWon
+        ]
     );
     assert_eq!(run.view().status(), RunStatus::Won);
     assert_eq!(run.view().map().reachable().count(), 0);
     assert_eq!(run.apply(RunAction::Enter(1)), Err(RunRejection::RunOver));
+}
+
+/// The gold `room` earns when cleared.
+fn room_gold(run: &Run, room: MapPos) -> u32 {
+    match run.map.kind(room) {
+        RoomKind::Ordinary => ROOM_GOLD,
+        RoomKind::Elite => ELITE_GOLD,
+    }
+}
+
+#[test]
+fn hints_spend_charges() {
+    let mut run = Run::new(5);
+    assert_eq!(run.view().hint_charges(), STARTING_HINTS);
+    assert_eq!(STARTING_HINTS, 2);
+    for left in (0..STARTING_HINTS).rev() {
+        assert_eq!(
+            run.apply(RunAction::Hint),
+            Ok(vec![RunEvent::HintUsed { charges: left }])
+        );
+        assert_eq!(run.view().hint_charges(), left);
+    }
+    let before = run.clone();
+    assert_eq!(run.apply(RunAction::Hint), Err(RunRejection::NoHintCharges));
+    assert_eq!(run, before);
+}
+
+#[test]
+fn no_hint_on_a_cleared_board() {
+    let mut run = cleared_first_room(6);
+    let before = run.clone();
+    assert_eq!(run.apply(RunAction::Hint), Err(RunRejection::NothingToHint));
+    assert_eq!(run, before);
+    assert_eq!(run.view().hint_charges(), STARTING_HINTS);
+}
+
+#[test]
+fn clearing_rooms_earns_gold() {
+    assert_eq!((ROOM_GOLD, ELITE_GOLD), (10, 25));
+    // Seed 0 has an elite above the start room (column 2 of floor 2).
+    let mut run = Run::new(0);
+    run.health = u8::MAX;
+    assert_eq!(run.view().gold(), 0);
+    let (_, events) = clear_room(&mut run);
+    assert_eq!(
+        events[events.len() - 2..],
+        [
+            RunEvent::RoomCleared { room: start() },
+            RunEvent::GoldEarned {
+                amount: 10,
+                total: 10
+            }
+        ]
+    );
+    run.apply(RunAction::Enter(2)).unwrap();
+    assert_eq!(run.map.kind(MapPos::new(1, 2)), RoomKind::Elite);
+    let (_, events) = clear_room(&mut run);
+    assert_eq!(
+        events.last(),
+        Some(&RunEvent::GoldEarned {
+            amount: 25,
+            total: 35
+        })
+    );
+    assert_eq!(run.view().gold(), 35);
+}
+
+#[test]
+fn a_lost_board_earns_nothing() {
+    let (mut run, mine) = started_with_mine(12);
+    run.health = 1;
+    let events = run.apply(reveal(mine)).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, RunEvent::GoldEarned { .. }))
+    );
+    assert_eq!(run.view().gold(), 0);
 }
 
 #[test]
@@ -390,6 +476,7 @@ fn finished_runs_refuse_everything() {
         reveal(pos(0, 0)),
         RunAction::Board(Action::ToggleFlag(pos(0, 0))),
         RunAction::Enter(2),
+        RunAction::Hint,
     ] {
         assert_eq!(run.apply(action), Err(RunRejection::RunOver));
     }
@@ -431,6 +518,10 @@ fn solver_runs_replay() {
         let mut rng = GameRng::new(seed ^ 0x9A7B);
         let (mut actions, mut events) = (Vec::new(), Vec::new());
         while run.view().status() == RunStatus::InProgress {
+            if run.view().hint_charges() > 0 {
+                actions.push(RunAction::Hint);
+                events.extend(run.apply(RunAction::Hint).unwrap());
+            }
             let (a, e) = clear_room(&mut run);
             actions.extend(a);
             events.extend(e);

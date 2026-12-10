@@ -38,6 +38,9 @@ pub struct RunLine {
     pub floor: usize,
     pub floors: usize,
     pub health: u8,
+    pub gold: u32,
+    /// Hint charges left.
+    pub hints: u8,
     pub elite: bool,
 }
 
@@ -54,6 +57,8 @@ impl RunLine {
             floor: run.floor() + 1,
             floors: run.floor_count(),
             health: run.health(),
+            gold: run.gold(),
+            hints: run.hint_charges(),
             elite,
         }
     }
@@ -61,11 +66,12 @@ impl RunLine {
 
 /// The HUD's counter text, without the hint line.
 ///
-/// - In a run's room: floor, health, mines, flags, hints and the run's seed,
-///   then `Elite` in an elite room.
-/// - On the map: the cleared floor, health, hints and seed, and on a second
-///   line where to go next.
-/// - On a single board: mines, flags, hints, seed and the game's state.
+/// - In a run's room: floor, health, gold, mines, flags, hint charges left
+///   and the run's seed, then `Elite` in an elite room.
+/// - On the map: the cleared floor, health, gold, hint charges and seed, and
+///   on a second line where to go next.
+/// - On a single board: mines, flags, hints used (`hints`), seed and the
+///   game's state.
 pub fn hud_text(
     run: Option<RunLine>,
     state: AppState,
@@ -81,16 +87,17 @@ pub fn hud_text(
         };
         return format!("Mines {mines}   Flags {flags}   Hints {hints}   Seed {seed}   ({status})");
     };
-    let (floor, floors, health) = (run.floor, run.floors, run.health);
+    let (floor, floors, health, gold) = (run.floor, run.floors, run.health, run.gold);
+    let charges = run.hints;
     if state == AppState::Map {
         return format!(
-            "Floor {floor}/{floors} cleared   Health {health}/{STARTING_HEALTH}   Hints {hints}   Seed {seed}\n\
+            "Floor {floor}/{floors} cleared   Health {health}/{STARTING_HEALTH}   Gold {gold}   Hints {charges}   Seed {seed}\n\
              Choose a room on floor {}",
             floor + 1
         );
     }
     let mut text = format!(
-        "Floor {floor}/{floors}   Health {health}/{STARTING_HEALTH}   Mines {mines}   Flags {flags}   Hints {hints}   Seed {seed}"
+        "Floor {floor}/{floors}   Health {health}/{STARTING_HEALTH}   Gold {gold}   Mines {mines}   Flags {flags}   Hints {charges}   Seed {seed}"
     );
     if run.elite {
         text.push_str("   Elite");
@@ -118,6 +125,8 @@ fn update_counters(
     if let Some(shown) = hints.shown {
         counters.0.push('\n');
         counters.0.push_str(&hint_text(shown.kind));
+    } else if hints.out_of_charges {
+        counters.0.push_str("\nno hints left");
     }
 }
 
@@ -156,14 +165,16 @@ mod tests {
         floor: 2,
         floors: 6,
         health: 2,
+        gold: 30,
+        hints: 1,
         elite: false,
     };
 
     #[test]
     fn room() {
         assert_eq!(
-            hud_text(Some(ROOM), AppState::Playing, 12, 3, 1, 42),
-            "Floor 2/6   Health 2/3   Mines 12   Flags 3   Hints 1   Seed 42"
+            hud_text(Some(ROOM), AppState::Playing, 12, 3, 9, 42),
+            "Floor 2/6   Health 2/3   Gold 30   Mines 12   Flags 3   Hints 1   Seed 42"
         );
     }
 
@@ -179,8 +190,8 @@ mod tests {
     #[test]
     fn map() {
         assert_eq!(
-            hud_text(Some(ROOM), AppState::Map, 12, 3, 1, 42),
-            "Floor 2/6 cleared   Health 2/3   Hints 1   Seed 42\nChoose a room on floor 3"
+            hud_text(Some(ROOM), AppState::Map, 12, 3, 9, 42),
+            "Floor 2/6 cleared   Health 2/3   Gold 30   Hints 1   Seed 42\nChoose a room on floor 3"
         );
     }
 

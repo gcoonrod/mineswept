@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 use mineswept_core::{Action, Board, BoardConfig, BoardView};
-use mineswept_run::{Run, RunAction, RunEvent, RunView};
+use mineswept_run::{Run, RunAction, RunEvent, RunRejection, RunView};
 
 /// A run, or a single board.
 #[derive(Debug, Clone)]
@@ -77,6 +77,18 @@ impl Game {
                 .apply(RunAction::Enter(column))
                 .map_err(|rejection| format!("{rejection:?}")),
             Play::Board(_) => Err("a single board has no rooms".into()),
+        }
+    }
+
+    /// Spends a hint charge in a run. Single boards have free hints.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it: no charges left, or nothing to hint.
+    pub fn use_hint(&mut self) -> Result<(), RunRejection> {
+        match &mut self.play {
+            Play::Run(run) => run.apply(RunAction::Hint).map(drop),
+            Play::Board(_) => Ok(()),
         }
     }
 
@@ -162,5 +174,19 @@ mod tests {
         assert!(matches!(events[0], RunEvent::RoomEntered { .. }));
         assert_eq!(game.run_view().unwrap().position(), MapPos::new(1, 3));
         assert_eq!(game.board_view().status(), BoardStatus::NotStarted);
+    }
+
+    #[test]
+    fn hints_spend_charges_only_in_runs() {
+        let mut run = Game::new(None, 3);
+        assert_eq!(run.use_hint(), Ok(()));
+        assert_eq!(run.use_hint(), Ok(()));
+        assert_eq!(run.use_hint(), Err(RunRejection::NoHintCharges));
+        assert_eq!(run.run_view().unwrap().hint_charges(), 0);
+
+        let mut board = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 3);
+        for _ in 0..5 {
+            assert_eq!(board.use_hint(), Ok(()));
+        }
     }
 }

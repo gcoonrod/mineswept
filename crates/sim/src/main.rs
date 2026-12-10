@@ -17,7 +17,7 @@ usage:
   mineswept-sim run    [--agent rules|random|solver] [--board W,H,M] [--games N] [--seed S] [--no-guess]
   mineswept-sim play   [--agent rules|random|solver] [--board W,H,M] --seed S [--out FILE] [--no-guess]
   mineswept-sim replay FILE
-  mineswept-sim runs   [--agent rules|random|solver] [--path random|cautious] [--runs N] [--seed S]
+  mineswept-sim runs   [--agent rules|random|solver] [--path random|cautious] [--runs N] [--seed S] [--hints]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
@@ -28,7 +28,9 @@ usage:
   --agent defaults to rules, but to solver for runs; --path to cautious
   --board defaults to 9,9,10 (W wide, H high, M mines)
   --no-guess swaps each board, at its first reveal, for one that can be won
-             without guessing, searched from the game's seed";
+             without guessing, searched from the game's seed
+  --hints    in runs, spends a hint charge instead of each guess while any
+             are left, and plays the hint";
 
 /// Why the command failed.
 enum Failure {
@@ -71,7 +73,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "runs" => runs_command(&Flags::parse(
             rest,
             &["agent", "path", "runs", "seed"],
-            &[],
+            &["hints"],
         )?),
         "replay" => match rest {
             [file] => replay_command(file),
@@ -172,7 +174,8 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
         return Err(Failure::Usage("--runs must be at least 1".into()));
     }
     let seed = flags.number::<u64>("seed")?.unwrap_or(0);
-    emit(&run_runs(agent, path, runs, seed).to_string())
+    let hints = flags.0.contains_key("hints");
+    emit(&run_runs(agent, path, hints, runs, seed).to_string())
 }
 
 fn play_command(flags: &Flags) -> Result<(), Failure> {

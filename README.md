@@ -52,8 +52,10 @@ cargo run -p mineswept-app            # add --release for a faster game
 The game is a run (see [Runs](#runs)) with a random seed, in a 1280x800
 window. It starts in the first room's 9x9 board with 3 health. Each mine
 you reveal costs 1 health and is drawn as detonated, and the board goes on.
-The HUD shows the floor, your health, the board's counters and the run's
-seed, and says when a room is an elite.
+Clearing a room earns gold: 10 for an ordinary room, 25 for an elite (shops
+to spend it come next). The HUD shows the floor, your health, your gold, the
+board's counters, your hint charges and the run's seed, and says when a room
+is an elite.
 
 Once a room's board is cleared, the map is shown: one row per floor, with
 floor 1 at the bottom. Rooms you haven't entered are fogged. Rooms you've
@@ -74,7 +76,7 @@ The web build fills the browser page in the same way.
 | Right click | Flag or unflag a hidden tile |
 | Middle click | Chord: reveal around a number whose flags are all placed |
 | R | New run with a new seed, at any time |
-| H | Hint: frame one tile and describe it in the HUD, until your next action |
+| H | Hint: frame one tile and describe it in the HUD, until your next action. In a run, spends a hint charge |
 
 A hint is the first of these that exists, from the solver's analysis of what
 you can see:
@@ -85,8 +87,11 @@ you can see:
 | A flagged tile proven safe: the flag is wrong | magenta | `hint: wrong flag` |
 | Nothing proven: the hidden, unflagged tile least likely to be a mine | amber | `hint: guess, 12% mine` |
 
-A new board's hint is its centre, since the first reveal is always safe. Hints
-are unlimited for now; the HUD counts those used in the run.
+A new board's hint is its centre, since the first reveal is always safe. A
+run starts with 2 hint charges, and each new hint spends one: pressing H again
+before your next action shows the same hint for free. With no charges left,
+the HUD says "no hints left". On single boards (`MINESWEPT_BOARD`), hints are
+free and the HUD counts those used.
 
 ## Developer tools
 
@@ -150,7 +155,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
-| `runs [--agent A] [--path P] [--runs N] [--seed S]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -250,7 +255,11 @@ actions per tile, abandons it.
 ```
 cargo run --release -p mineswept-sim -- runs --runs 2000
 cargo run --release -p mineswept-sim -- runs --agent rules --path random --runs 2000
+cargo run --release -p mineswept-sim -- runs --agent rules --hints --runs 2000
 ```
+
+With `--hints`, the agent spends a hint charge instead of each guess while any
+are left, and plays the hint.
 
 **Path policies:**
 - `cautious` (default): takes the reachable room least likely to be an elite,
@@ -261,10 +270,11 @@ cargo run --release -p mineswept-sim -- runs --agent rules --path random --runs 
 
 The agent defaults to `solver` for runs. The report gives wins with a 95%
 interval, losses and abandoned runs, how many runs ended on each floor, health
-left after a win, mines hit, elites entered and guesses per run, and the seeds
+left after a win, mines hit, elites entered, guesses, hints used and gold per
+run, and the seeds
 of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
-a base seed that run seeds are drawn from: `play_run(seed, agent, path)`
-replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+a base seed that run seeds are drawn from: `play_run(seed, agent, path, hints)`
+(with `hints` true for a run from `--hints`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
 same map and boards in the game:
 
 ```
@@ -278,6 +288,8 @@ health left after a win   1.77
 mines hit per run         2.10
 elites entered per run    0.64
 guesses per run          10.40
+hints used per run        0.00
+gold per run               57.8
 first losses (run seeds): 1713244878998487631, ...
 ```
 
@@ -290,6 +302,12 @@ the `solver`, under 1 s for `rules`):
 | `solver`, `random` | 35.2% (33.1% to 37.3%) | 15.3% | 1.33 |
 | `rules`, `random` | 0.1% (0.0% to 0.3%) | 90.2% | 0.68 |
 | `rules`, `cautious` | 0.1% (0.0% to 0.3%) | 83.7% | 0.33 |
+| `rules`, `cautious`, `--hints` | 0.1% (0.0% to 0.4%) | 79.3% | 0.35 |
+
+With `--hints`, the `solver` plays exactly as without: a guess hint is the
+tile least likely to hold a mine, which is the one it picks anyway. Its
+figures are therefore those of a player with unlimited hints. Two charges
+barely help the `rules` agent, which guesses about 11 times a run.
 
 The `random` agent loses every run on floor 1. Reading the map pays:
 [scouted](#runs) danger numbers let cautious paths enter about half as many
@@ -344,6 +362,9 @@ more: the room above-left is an elite.)
   scouted room's danger number, but not its kind. A room's own number counts
   the three rooms above it alike; the scouted number overlaps them
   differently, and that is what tells them apart.
+- **Gold and hints:** clearing a room earns 10 gold, or 25 for an elite. A
+  run starts with 2 hint charges; `RunAction::Hint` spends one, and the
+  frontend shows the hint, computed from the board view.
 - **Health:** a run starts with 3. Each mine revealed costs 1, and the board
   goes on with the mine shown as detonated; a detonated mine counts as a flag
   for chording. At 0 health the run is lost.

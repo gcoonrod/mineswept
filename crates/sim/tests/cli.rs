@@ -242,3 +242,23 @@ fn runs_reject_bad_arguments() {
     assert_usage_error(&sim(&["runs", "--runs", "0"]), "--runs must be at least 1");
     assert_usage_error(&sim(&["runs", "--board", "9,9,10"]), "board");
 }
+
+#[test]
+fn runs_spend_hints() {
+    let output = sim(&["runs", "--agent", "rules", "--hints", "--runs", "50"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with("agent rules, path cautious, hints on, 50 runs, base seed 0\n"),
+        "{out}"
+    );
+    let used: f64 = out
+        .lines()
+        .find_map(|line| line.strip_prefix("hints used per run"))
+        .expect("a hints line")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(used > 0.0, "{out}");
+    assert!(out.contains("gold per run"), "{out}");
+}
