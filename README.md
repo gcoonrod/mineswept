@@ -25,7 +25,7 @@ crates/
   core/             mineswept-core: board, rules, seeded RNG
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
-  run/              mineswept-run: a seeded run of board rooms, with health
+  run/              mineswept-run: a seeded run across a fogged dungeon map, with health
   sim/              mineswept-sim: headless play by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
@@ -219,31 +219,49 @@ any flags already placed. Player builds include the solver only for hints.
 
 ## Runs
 
-`mineswept-run` holds a run: a seeded descent through board rooms, one per
-floor, played as one game. The game doesn't play runs yet; that comes with
-the run view.
+`mineswept-run` holds a run: a seeded descent through a dungeon map, one
+room per floor, played as one game. The game doesn't play runs yet; that
+comes with the run view.
 
-| Floor | Board | Mines |
-|---|---|---|
-| 1 | 9x9 | 10 |
-| 2 | 9x9 | 12 |
-| 3 | 12x12 | 22 |
-| 4 | 16x16 | 40 |
-| 5 | 16x16 | 46 |
-| 6 | 30x16 | 99 |
+```
+floor 6   ? ? ? ? ?
+floor 5   ? ? ? ? ?        ?  fogged room
+floor 4   ? ? ? ? ?        2  entered room: its danger number
+floor 3   ? @ ? ? ?        @  current room; next: floor 4, one of the
+floor 2   ? ? 2 ? ?           3 rooms above it
+floor 1   ? ? 0 ? ?
+```
 
+| Floor | Board | Mines | Elite mines |
+|---|---|---|---|
+| 1 | 9x9 | 10 | (no elites) |
+| 2 | 9x9 | 12 | 15 |
+| 3 | 12x12 | 22 | 27 |
+| 4 | 16x16 | 40 | 50 |
+| 5 | 16x16 | 46 | 57 |
+| 6 | 30x16 | 99 | 123 |
+
+- **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
+  middle room of floor 1. Once a room's board is won, the player moves on to
+  a room touching it on the next floor: diagonally left, straight ahead or
+  diagonally right. Clearing a room on floor 6 wins the run.
+- **Elites:** floor 1 has none, and every later floor has 1 or 2. An elite
+  room's board is the floor's size with a quarter more mines.
+- **Danger numbers and fog:** a room's kind stays hidden until the player
+  enters it. Each room entered shows its danger number: how many of its up
+  to 8 neighbouring rooms are elites, like a minesweeper number.
 - **Health:** a run starts with 3. Each mine revealed costs 1, and the board
   goes on with the mine shown as detonated; a detonated mine counts as a flag
   for chording. At 0 health the run is lost.
-- **Rooms:** once a room's board is won, the player moves on to the next.
-  Clearing floor 6 wins the run.
-- **Seeds:** each room's board seed depends only on the run's seed and the
-  room's number, so a seed always gives the same boards.
+- **Seeds:** the map, and each room's board seed, depend only on the run's
+  seed and the room's place on the map, so a seed always gives the same map
+  and the same board in each room, whatever path leads there.
 - **Replay:** the run's seed and the actions played reproduce it exactly
   (`Run::replay`).
 
-The floor table is a first guess: in tests, the `solver` plays most runs to
-the end, so it will be tuned with simulated runs.
+The floor table, the map's width and the elite counts are first guesses: in
+tests, the `solver` plays most runs to the end, so they will be tuned with
+simulated runs.
 
 ## Web build
 

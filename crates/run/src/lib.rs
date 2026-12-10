@@ -1,30 +1,43 @@
 //! Runs for Mineswept: a seeded descent through rooms, played as one game.
 //!
-//! A [`Run`] is a fixed list of board rooms, one per floor ([`FLOORS`]),
-//! growing larger and denser with depth. The player starts with
-//! [`STARTING_HEALTH`]; every mine revealed costs one, and the board goes on
-//! (its mines are detonated, see [`MineHits::Survive`]). The run is lost
-//! when health reaches 0, and won by clearing the last room.
+//! A [`Run`] is a path across a [`Map`]: a grid of rooms with one row per
+//! floor, [`MAP_WIDTH`] rooms wide. The run starts in the middle room of the
+//! first floor and visits one room on each floor; once a room's board is
+//! won, the player moves to a room touching it on the next floor
+//! ([`RunAction::Enter`]). Boards grow larger and denser with depth
+//! ([`FLOORS`]), and elite rooms hold harder boards ([`elite_config`]).
+//! A room's kind and danger number, the count of elites around it, stay
+//! fogged until the player enters it.
+//!
+//! The player starts with [`STARTING_HEALTH`]; every mine revealed costs
+//! one, and the board goes on (its mines are detonated, see
+//! [`MineHits::Survive`]). The run is lost when health reaches 0, and won by
+//! clearing a room on the last floor.
 //!
 //! Like a board, a run is driven by actions and answers with events, and is
 //! fully reproducible from its seed and the actions played
-//! ([`Run::replay`]). Each room's board seed depends only on the run's seed
-//! and the room's position ([`room_seed`]).
+//! ([`Run::replay`]). The map, and each room's board seed ([`room_seed`]),
+//! depend only on the run's seed and the room's map position.
 //!
 //! ```
 //! use mineswept_core::{Action, Pos};
-//! use mineswept_run::{Run, RunAction, RunEvent, STARTING_HEALTH};
+//! use mineswept_run::{MapPos, MapTile, Run, RunAction, RunEvent, STARTING_HEALTH};
 //!
 //! let mut run = Run::new(42);
 //! assert_eq!(run.view().health(), STARTING_HEALTH);
-//! assert_eq!(run.view().room(), 0);
+//! assert_eq!(run.view().position(), MapPos::new(0, 2));
+//!
+//! // Only the room entered is out of the fog.
+//! let map = run.view().map();
+//! assert!(matches!(map.tile(MapPos::new(0, 2)), MapTile::Entered { .. }));
+//! assert_eq!(map.tile(MapPos::new(1, 2)), MapTile::Fogged);
 //!
 //! // The first reveal of a board is always safe.
 //! let events = run.apply(RunAction::Board(Action::Reveal(Pos::new(4, 4)))).unwrap();
 //! assert!(matches!(events[0], RunEvent::Board(_)));
 //!
 //! // Moving on is refused until the room's board is won.
-//! assert!(run.apply(RunAction::NextRoom).is_err());
+//! assert!(run.apply(RunAction::Enter(2)).is_err());
 //! ```
 //!
 //! This crate must never depend on a game engine.
@@ -35,13 +48,17 @@ use mineswept_core::{
     Action, Board, BoardConfig, BoardStatus, BoardView, GameEvent, GameRng, MineHits, Rejection,
 };
 
+mod map;
 #[cfg(test)]
 mod tests;
+
+pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, room_config};
 
 /// Health at the start of a run.
 pub const STARTING_HEALTH: u8 = 3;
 
-/// The board of each room, one room per floor, never easier than the last.
+/// The ordinary board of each floor, never easier than the floor before.
+/// Elite rooms are harder: see [`elite_config`].
 pub const FLOORS: [BoardConfig; 6] = [
     BoardConfig::new(9, 9, 10),
     BoardConfig::new(9, 9, 12),
@@ -54,13 +71,20 @@ pub const FLOORS: [BoardConfig; 6] = [
 /// Mixed into the run's seed to derive room seeds.
 const ROOM_SALT: u64 = 0x5255_4E5F_524F_4F4D;
 
-/// The board seed of room `room` (0-based) in a run seeded with `run_seed`.
-/// It depends on nothing else, so nothing played or drawn elsewhere in the
-/// run changes which board a room gets.
+/// The start room's column on the first floor: the middle.
+pub const START_COLUMN: usize = MAP_WIDTH / 2;
+
+/// The board seed of the room at `room` in a run seeded with `run_seed`.
+/// It depends on nothing else, so neither the path taken nor anything drawn
+/// elsewhere in the run changes which board a room gets.
 #[must_use]
-pub fn room_seed(run_seed: u64, room: usize) -> u64 {
+pub fn room_seed(run_seed: u64, room: MapPos) -> u64 {
+    let index = room
+        .floor
+        .saturating_mul(MAP_WIDTH)
+        .saturating_add(room.column);
     // usize fits in u64 on every supported platform.
-    let index = u64::try_from(room).unwrap_or(u64::MAX);
+    let index = u64::try_from(index).unwrap_or(u64::MAX);
     GameRng::new(run_seed ^ ROOM_SALT.wrapping_mul(index.wrapping_add(1))).next_u64()
 }
 
@@ -69,15 +93,16 @@ pub fn room_seed(run_seed: u64, room: usize) -> u64 {
 pub enum RunAction {
     /// An action on the current room's board.
     Board(Action),
-    /// Leave a cleared room for the next one.
-    NextRoom,
+    /// Leave a cleared room for the room in this column on the next floor,
+    /// which must touch it: the same column or one to either side.
+    Enter(usize),
 }
 
 /// Something that happened in a run as the result of a [`RunAction`].
 ///
 /// For one action the events come in this order: the board's events, each
 /// mine hit followed by the health lost; then [`RunEvent::RoomCleared`] (and
-/// [`RunEvent::RunWon`] for the last room) if the board was won; and
+/// [`RunEvent::RunWon`] on the last floor) if the board was won; and
 /// [`RunEvent::RunLost`] if health reached 0. Losing takes precedence: a
 /// board won by the same action that takes the last health clears nothing.
 #[non_exhaustive]
@@ -92,19 +117,24 @@ pub enum RunEvent {
     },
     /// The room's board was won.
     RoomCleared {
-        /// The room, 0-based.
-        room: usize,
+        /// The room's map position.
+        room: MapPos,
     },
     /// The player moved on to a new room, whose board is not yet started.
+    /// Its kind and danger number are now out of the fog.
     RoomEntered {
-        /// The room, 0-based.
-        room: usize,
+        /// The room's map position.
+        room: MapPos,
+        /// Ordinary or elite.
+        kind: RoomKind,
+        /// How many of its neighbours on the map are elites.
+        danger: u8,
         /// Its board's size and mine count.
         config: BoardConfig,
         /// Its board's seed.
         seed: u64,
     },
-    /// The last room was cleared.
+    /// A room on the last floor was cleared.
     RunWon,
     /// Health reached 0.
     RunLost,
@@ -117,6 +147,8 @@ pub enum RunRejection {
     Board(Rejection),
     /// The current room's board is not won yet.
     RoomNotCleared,
+    /// The room named is not on the next floor next to the current room.
+    Unreachable,
     /// The run is already won or lost.
     RunOver,
 }
@@ -126,30 +158,35 @@ pub enum RunRejection {
 pub enum RunStatus {
     /// Being played.
     InProgress,
-    /// The last room was cleared.
+    /// A room on the last floor was cleared.
     Won,
     /// Health ran out.
     Lost,
 }
 
-/// A run: rooms of boards, played in order, with health.
+/// A run: a path of rooms across its map, one per floor, with health.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     seed: u64,
-    room: usize,
+    map: Map,
+    /// The rooms entered, in order; the last is the current room.
+    path: Vec<MapPos>,
     board: Board,
     health: u8,
     status: RunStatus,
 }
 
 impl Run {
-    /// A new run, in its first room with full health.
+    /// A new run, in the middle room of the first floor with full health.
     #[must_use]
     pub fn new(seed: u64) -> Self {
+        let map = Map::generate(seed);
+        let start = MapPos::new(0, START_COLUMN);
         Self {
             seed,
-            room: 0,
-            board: room_board(seed, 0),
+            board: room_board(seed, &map, start),
+            map,
+            path: vec![start],
             health: STARTING_HEALTH,
             status: RunStatus::InProgress,
         }
@@ -179,14 +216,19 @@ impl Run {
             return Err(RunRejection::RunOver);
         }
         match action {
-            RunAction::NextRoom => {
+            RunAction::Enter(column) => {
                 if self.board.status() != BoardStatus::Won {
                     return Err(RunRejection::RoomNotCleared);
                 }
-                self.room += 1;
-                self.board = room_board(self.seed, self.room);
+                let room = Map::reachable(self.position())
+                    .find(|room| room.column == column)
+                    .ok_or(RunRejection::Unreachable)?;
+                self.board = room_board(self.seed, &self.map, room);
+                self.path.push(room);
                 Ok(vec![RunEvent::RoomEntered {
-                    room: self.room,
+                    room,
+                    kind: self.map.kind(room),
+                    danger: self.map.danger(room),
                     config: self.board.config(),
                     seed: self.board.seed(),
                 }])
@@ -208,8 +250,9 @@ impl Run {
                     self.status = RunStatus::Lost;
                     events.push(RunEvent::RunLost);
                 } else if self.board.status() == BoardStatus::Won {
-                    events.push(RunEvent::RoomCleared { room: self.room });
-                    if self.room + 1 == FLOORS.len() {
+                    let room = self.position();
+                    events.push(RunEvent::RoomCleared { room });
+                    if room.floor + 1 == FLOOR_COUNT {
                         self.status = RunStatus::Won;
                         events.push(RunEvent::RunWon);
                     }
@@ -217,6 +260,11 @@ impl Run {
                 Ok(events)
             }
         }
+    }
+
+    /// The current room.
+    fn position(&self) -> MapPos {
+        *self.path.last().expect("a run is always in a room")
     }
 
     /// Plays `actions` on a new run seeded with `seed`, returning the run
@@ -238,11 +286,16 @@ impl Run {
     }
 }
 
-/// The board of room `room` in a run seeded with `seed`: it survives mine
-/// hits, because mines cost health instead.
-fn room_board(seed: u64, room: usize) -> Board {
-    Board::with_mine_hits(FLOORS[room], room_seed(seed, room), MineHits::Survive)
-        .expect("the floor table holds valid boards")
+/// The board of the room at `room` in a run seeded with `seed`: its kind
+/// decides its size, its position its seed. It survives mine hits, because
+/// mines cost health instead.
+fn room_board(seed: u64, map: &Map, room: MapPos) -> Board {
+    Board::with_mine_hits(
+        room_config(room.floor, map.kind(room)),
+        room_seed(seed, room),
+        MineHits::Survive,
+    )
+    .expect("the floor table and elite configs hold valid boards")
 }
 
 /// A read-only view of a run, exposing only what the player may see.
@@ -258,16 +311,28 @@ impl<'a> RunView<'a> {
         self.run.health
     }
 
-    /// The current room, 0-based.
+    /// The current room's floor, 0-based.
     #[must_use]
-    pub const fn room(&self) -> usize {
-        self.run.room
+    pub fn floor(&self) -> usize {
+        self.run.position().floor
     }
 
-    /// How many rooms the run has.
+    /// How many floors the run has.
     #[must_use]
-    pub const fn room_count(&self) -> usize {
-        FLOORS.len()
+    pub const fn floor_count(&self) -> usize {
+        FLOOR_COUNT
+    }
+
+    /// The current room's map position.
+    #[must_use]
+    pub fn position(&self) -> MapPos {
+        self.run.position()
+    }
+
+    /// The map, as far as the player can see it.
+    #[must_use]
+    pub const fn map(&self) -> MapView<'a> {
+        MapView { run: self.run }
     }
 
     /// Where the run is.
@@ -280,5 +345,67 @@ impl<'a> RunView<'a> {
     #[must_use]
     pub const fn board(&self) -> BoardView<'a> {
         self.run.board.view()
+    }
+}
+
+/// What the player can see of a map position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MapTile {
+    /// Not entered: its kind and danger number are hidden.
+    Fogged,
+    /// Entered at some point in the run, the current room included.
+    Entered {
+        /// Ordinary or elite.
+        kind: RoomKind,
+        /// How many of its neighbours on the map are elites.
+        danger: u8,
+    },
+}
+
+/// A read-only view of a run's map, exposing only what the player may see:
+/// every position, the current room and where it leads, and the kind and
+/// danger number of the rooms entered.
+#[derive(Debug, Clone, Copy)]
+pub struct MapView<'a> {
+    run: &'a Run,
+}
+
+impl MapView<'_> {
+    /// Rooms on each floor.
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        MAP_WIDTH
+    }
+
+    /// Floors on the map.
+    #[must_use]
+    pub const fn floors(&self) -> usize {
+        FLOOR_COUNT
+    }
+
+    /// The current room.
+    #[must_use]
+    pub fn current(&self) -> MapPos {
+        self.run.position()
+    }
+
+    /// What the player can see of `pos`: fogged unless entered. Positions
+    /// off the map read as fogged.
+    #[must_use]
+    pub fn tile(&self, pos: MapPos) -> MapTile {
+        if self.run.path.contains(&pos) {
+            MapTile::Entered {
+                kind: self.run.map.kind(pos),
+                danger: self.run.map.danger(pos),
+            }
+        } else {
+            MapTile::Fogged
+        }
+    }
+
+    /// The rooms [`RunAction::Enter`] accepts from the current room once it
+    /// is cleared, in column order.
+    pub fn reachable(&self) -> impl Iterator<Item = MapPos> {
+        Map::reachable(self.run.position())
     }
 }

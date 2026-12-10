@@ -1,0 +1,171 @@
+//! The dungeon map: a grid of rooms, one row per floor, some of them elites.
+//!
+//! A run visits one room on each floor. From a room the player moves to one
+//! of the rooms touching it on the next floor ([`Map::reachable`]). Each room
+//! has a danger number ([`Map::danger`]): how many of its neighbours are
+//! elites, like a minesweeper number. The player sees a room's kind and
+//! danger number only once they have entered it; see
+//! [`MapView`](crate::MapView).
+
+use mineswept_core::{BoardConfig, GameRng};
+
+use crate::FLOORS;
+
+/// Rooms on each floor of the map.
+pub const MAP_WIDTH: usize = 5;
+
+/// Floors in a run, one row of the map each.
+pub const FLOOR_COUNT: usize = FLOORS.len();
+
+/// Mixed into the run's seed to derive the map's generator.
+const MAP_SALT: u64 = 0x4D41_505F_454C_4954;
+
+/// A room's place on the map, both 0-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MapPos {
+    /// The floor: the map's row.
+    pub floor: usize,
+    /// The column on that floor, below [`MAP_WIDTH`].
+    pub column: usize,
+}
+
+impl MapPos {
+    /// The room at `column` on `floor`.
+    #[must_use]
+    pub const fn new(floor: usize, column: usize) -> Self {
+        Self { floor, column }
+    }
+
+    /// Whether the position is on the map.
+    #[must_use]
+    pub const fn on_map(self) -> bool {
+        self.floor < FLOOR_COUNT && self.column < MAP_WIDTH
+    }
+}
+
+/// What kind of room a map position holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RoomKind {
+    /// The floor's ordinary board.
+    Ordinary,
+    /// A harder board of the same size: see [`elite_config`].
+    Elite,
+}
+
+/// A run's whole map, fog and all. Frontends read the player's view of it
+/// instead, through [`MapView`](crate::MapView).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Map {
+    elites: [[bool; MAP_WIDTH]; FLOOR_COUNT],
+}
+
+impl Map {
+    /// The map of a run seeded with `run_seed`. It depends on nothing else.
+    ///
+    /// The first floor has no elites; every later floor has 1 or 2.
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "below(2) is 0 or 1, which fits in usize"
+    )]
+    pub fn generate(run_seed: u64) -> Self {
+        let mut rng = GameRng::new(run_seed ^ MAP_SALT);
+        let mut elites = [[false; MAP_WIDTH]; FLOOR_COUNT];
+        // Draw order is part of the map format: floors in order, each its
+        // count and then its columns. Later draws must come after these.
+        for row in elites.iter_mut().skip(1) {
+            let count = 1 + usize::try_from(rng.below(2)).expect("0 or 1");
+            let mut columns: [usize; MAP_WIDTH] = core::array::from_fn(|column| column);
+            rng.partial_shuffle(&mut columns, count);
+            for &column in &columns[..count] {
+                row[column] = true;
+            }
+        }
+        Self { elites }
+    }
+
+    /// A map with elites exactly where `elites` says, for tests.
+    #[cfg(test)]
+    pub(crate) const fn from_elites(elites: [[bool; MAP_WIDTH]; FLOOR_COUNT]) -> Self {
+        Self { elites }
+    }
+
+    /// The kind of room at `pos`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pos` is off the map.
+    #[must_use]
+    pub fn kind(&self, pos: MapPos) -> RoomKind {
+        assert!(pos.on_map(), "{pos:?} is off the map");
+        if self.elites[pos.floor][pos.column] {
+            RoomKind::Elite
+        } else {
+            RoomKind::Ordinary
+        }
+    }
+
+    /// The danger number of `pos`: how many of its up to 8 neighbours, on
+    /// its own floor and the floors on either side, are elites.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pos` is off the map.
+    #[must_use]
+    pub fn danger(&self, pos: MapPos) -> u8 {
+        assert!(pos.on_map(), "{pos:?} is off the map");
+        let count = neighbours(pos)
+            .filter(|&n| self.kind(n) == RoomKind::Elite)
+            .count();
+        u8::try_from(count).expect("at most 8 neighbours")
+    }
+
+    /// The rooms the player may move to from `pos`: those touching it on the
+    /// next floor, in column order. None from the last floor.
+    pub fn reachable(pos: MapPos) -> impl Iterator<Item = MapPos> {
+        let next = pos.floor + 1;
+        (pos.column.saturating_sub(1)..=pos.column + 1)
+            .map(move |column| MapPos::new(next, column))
+            .filter(|n| n.on_map())
+    }
+}
+
+/// The rooms around `pos` on the map, up to 8.
+fn neighbours(pos: MapPos) -> impl Iterator<Item = MapPos> {
+    (pos.floor.saturating_sub(1)..=pos.floor + 1)
+        .flat_map(move |floor| {
+            (pos.column.saturating_sub(1)..=pos.column + 1)
+                .map(move |column| MapPos::new(floor, column))
+        })
+        .filter(move |&n| n != pos && n.on_map())
+}
+
+/// The board of an elite room on `floor`: the floor's size, with a quarter
+/// more mines (at least one more).
+///
+/// # Panics
+///
+/// Panics if `floor` is not below [`FLOOR_COUNT`].
+#[must_use]
+pub const fn elite_config(floor: usize) -> BoardConfig {
+    let ordinary = FLOORS[floor];
+    let extra = if ordinary.mines / 4 > 1 {
+        ordinary.mines / 4
+    } else {
+        1
+    };
+    BoardConfig::new(ordinary.width, ordinary.height, ordinary.mines + extra)
+}
+
+/// The board size and mine count of a room of `kind` on `floor`.
+///
+/// # Panics
+///
+/// Panics if `floor` is not below [`FLOOR_COUNT`].
+#[must_use]
+pub const fn room_config(floor: usize, kind: RoomKind) -> BoardConfig {
+    match kind {
+        RoomKind::Ordinary => FLOORS[floor],
+        RoomKind::Elite => elite_config(floor),
+    }
+}
