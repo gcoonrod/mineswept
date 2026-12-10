@@ -3,11 +3,12 @@
 
 use std::fmt;
 
-use mineswept_core::{BoardConfig, BoardStatus, GameEvent, GameRng};
+use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng};
 use mineswept_run::{
     FLOOR_COUNT, MAP_WIDTH, MapPos, RoomKind, Run, RunAction, RunEvent, RunRejection, RunStatus,
     RunView, elite_chances,
 };
+use mineswept_solver::{HintKind, hint};
 
 use crate::agents::AgentKind;
 use crate::batch::{KEPT_LOSSES, wilson_interval};
@@ -162,8 +163,12 @@ pub struct RunRecord {
     pub mines_hit: u32,
     /// Elite rooms entered.
     pub elites: u32,
-    /// Board moves the agents could not prove safe.
+    /// Board moves the agents could not prove safe, hinted guesses included.
     pub guesses: u32,
+    /// Hint charges spent.
+    pub hints_used: u32,
+    /// Gold held at the end.
+    pub gold: u32,
 }
 
 /// The board agent's seed for the room on `floor` of the run with `seed`.
@@ -180,8 +185,17 @@ fn board_config(run: &Run) -> BoardConfig {
 
 /// Plays the run with `seed` to the end: a fresh `agent` plays each room's
 /// board, and a `path` policy chooses each next room.
+///
+/// With `hints`, whenever the agent's move would be a guess and a hint
+/// charge is left, the charge is spent ([`RunAction::Hint`]) and the hint
+/// is played instead: a safe or guessed tile revealed, or a wrong flag
+/// removed. The agent isn't told; its next move reads the new view.
+///
+/// # Panics
+///
+/// Never in practice: a board in play always has a hint.
 #[must_use]
-pub fn play_run(seed: u64, agent: AgentKind, path: PathKind) -> RunRecord {
+pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> RunRecord {
     let mut run = Run::new(seed);
     let mut policy = path.build(seed);
     let mut room_agent = agent.build(room_agent_seed(seed, 0));
@@ -195,6 +209,8 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind) -> RunRecord {
         mines_hit: 0,
         elites: 0,
         guesses: 0,
+        hints_used: 0,
+        gold: 0,
     };
     record.outcome = loop {
         match run.view().status() {
@@ -210,8 +226,25 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind) -> RunRecord {
             }
             room_actions += 1;
             let mv = room_agent.next_move(&run.view().board());
-            record.guesses += u32::from(mv.guess);
-            RunAction::Board(mv.action)
+            if mv.guess && hints && run.view().hint_charges() > 0 {
+                record.actions.push(RunAction::Hint);
+                if let Err(rejection) = run.apply(RunAction::Hint) {
+                    break RunOutcome::Abandoned(RunAbandoned::Refused {
+                        action: RunAction::Hint,
+                        rejection,
+                    });
+                }
+                record.hints_used += 1;
+                let shown = hint(run.view().board()).expect("a board in play has a hint");
+                record.guesses += u32::from(matches!(shown.kind, HintKind::Guess { .. }));
+                RunAction::Board(match shown.kind {
+                    HintKind::WrongFlag => Action::ToggleFlag(shown.pos),
+                    HintKind::Safe | HintKind::Guess { .. } => Action::Reveal(shown.pos),
+                })
+            } else {
+                record.guesses += u32::from(mv.guess);
+                RunAction::Board(mv.action)
+            }
         };
         record.actions.push(action);
         let events = match run.apply(action) {
@@ -234,6 +267,7 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind) -> RunRecord {
     };
     record.floor = run.view().floor();
     record.health = run.view().health();
+    record.gold = run.view().gold();
     record
 }
 
@@ -244,6 +278,8 @@ pub struct RunBatchReport {
     pub agent: AgentKind,
     /// The path policy.
     pub path: PathKind,
+    /// Whether the agent spent hint charges instead of guessing.
+    pub hints: bool,
     /// The seed the runs' seeds were drawn from.
     pub base_seed: u64,
     /// Runs played.
@@ -264,6 +300,10 @@ pub struct RunBatchReport {
     pub elites: u64,
     /// Guesses over all runs.
     pub guesses: u64,
+    /// Hint charges spent over all runs.
+    pub hints_used: u64,
+    /// Gold held at the end, summed over all runs.
+    pub gold: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
 }
@@ -313,6 +353,18 @@ impl RunBatchReport {
         per(self.guesses, self.runs)
     }
 
+    /// Mean hint charges spent per run.
+    #[must_use]
+    pub fn mean_hints_used(&self) -> f64 {
+        per(self.hints_used, self.runs)
+    }
+
+    /// Mean gold held at the end of a run.
+    #[must_use]
+    pub fn mean_gold(&self) -> f64 {
+        per(self.gold, self.runs)
+    }
+
     /// The share of runs that ended (lost or abandoned) before `floor`,
     /// 0-based: those that never cleared a room on it.
     #[must_use]
@@ -322,14 +374,22 @@ impl RunBatchReport {
     }
 }
 
-/// Plays `runs` runs with a board `agent` and a `path` policy. Run `i` uses
-/// the `i`-th value drawn from `GameRng::new(base_seed)` as its seed.
+/// Plays `runs` runs with a board `agent` and a `path` policy, spending hint
+/// charges instead of guessing when `hints` is set ([`play_run`]). Run `i`
+/// uses the `i`-th value drawn from `GameRng::new(base_seed)` as its seed.
 #[must_use]
-pub fn run_runs(agent: AgentKind, path: PathKind, runs: u32, base_seed: u64) -> RunBatchReport {
+pub fn run_runs(
+    agent: AgentKind,
+    path: PathKind,
+    hints: bool,
+    runs: u32,
+    base_seed: u64,
+) -> RunBatchReport {
     let mut seeds = GameRng::new(base_seed);
     let mut report = RunBatchReport {
         agent,
         path,
+        hints,
         base_seed,
         runs,
         won: 0,
@@ -340,11 +400,15 @@ pub fn run_runs(agent: AgentKind, path: PathKind, runs: u32, base_seed: u64) -> 
         mines_hit: 0,
         elites: 0,
         guesses: 0,
+        hints_used: 0,
+        gold: 0,
         first_losses: Vec::new(),
     };
     for _ in 0..runs {
         let seed = seeds.next_u64();
-        let record = play_run(seed, agent, path);
+        let record = play_run(seed, agent, path, hints);
+        report.hints_used += u64::from(record.hints_used);
+        report.gold += u64::from(record.gold);
         report.mines_hit += u64::from(record.mines_hit);
         report.elites += u64::from(record.elites);
         report.guesses += u64::from(record.guesses);
@@ -376,9 +440,10 @@ fn percent(fraction: f64) -> String {
 impl fmt::Display for RunBatchReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (low, high) = self.win_interval();
+        let hints = if self.hints { ", hints on" } else { "" };
         writeln!(
             f,
-            "agent {}, path {}, {} runs, base seed {}",
+            "agent {}, path {}{hints}, {} runs, base seed {}",
             self.agent, self.path, self.runs, self.base_seed
         )?;
         writeln!(
@@ -408,6 +473,12 @@ impl fmt::Display for RunBatchReport {
         writeln!(f, "mines hit per run        {:>5.2}", self.mean_mines_hit())?;
         writeln!(f, "elites entered per run   {:>5.2}", self.mean_elites())?;
         writeln!(f, "guesses per run          {:>5.2}", self.mean_guesses())?;
+        writeln!(
+            f,
+            "hints used per run       {:>5.2}",
+            self.mean_hints_used()
+        )?;
+        writeln!(f, "gold per run             {:>6.1}", self.mean_gold())?;
         if !self.first_losses.is_empty() {
             let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
             writeln!(f, "first losses (run seeds): {}", seeds.join(", "))?;
@@ -418,13 +489,15 @@ impl fmt::Display for RunBatchReport {
 
 #[cfg(test)]
 mod tests {
+    use mineswept_run::STARTING_HINTS;
+
     use super::*;
 
     #[test]
     fn solver_runs_end_won_or_lost() {
         for path in PathKind::ALL {
             for seed in 0..15 {
-                let record = play_run(seed, AgentKind::Solver, path);
+                let record = play_run(seed, AgentKind::Solver, path, false);
                 assert!(
                     matches!(record.outcome, RunOutcome::Won | RunOutcome::Lost),
                     "{path} seed {seed}: {:?}",
@@ -440,8 +513,8 @@ mod tests {
             for path in PathKind::ALL {
                 for seed in 0..5 {
                     assert_eq!(
-                        play_run(seed, agent, path),
-                        play_run(seed, agent, path),
+                        play_run(seed, agent, path, false),
+                        play_run(seed, agent, path, false),
                         "{agent} {path} {seed}"
                     );
                 }
@@ -450,10 +523,45 @@ mod tests {
     }
 
     #[test]
+    fn hints_replace_guesses() {
+        let mut spent = 0;
+        for seed in 0..30 {
+            let without = play_run(seed, AgentKind::Rules, PathKind::Random, false);
+            assert_eq!(without.hints_used, 0);
+            assert!(!without.actions.contains(&RunAction::Hint));
+            let (run, _) = Run::replay(seed, &without.actions).unwrap();
+            assert_eq!(run.view().hint_charges(), STARTING_HINTS);
+
+            let with = play_run(seed, AgentKind::Rules, PathKind::Random, true);
+            assert_eq!(
+                with,
+                play_run(seed, AgentKind::Rules, PathKind::Random, true)
+            );
+            let (run, _) = Run::replay(seed, &with.actions).unwrap();
+            assert_eq!(run.view().health(), with.health);
+            assert_eq!(run.view().gold(), with.gold);
+            let hints = with
+                .actions
+                .iter()
+                .filter(|&&a| a == RunAction::Hint)
+                .count();
+            assert_eq!(hints, usize::try_from(with.hints_used).unwrap());
+            assert!(with.hints_used <= u32::from(STARTING_HINTS));
+            // A run that guessed at all spends its charges before guessing
+            // unaided: the first guesses become hints.
+            if without.guesses >= u32::from(STARTING_HINTS) {
+                assert_eq!(with.hints_used, u32::from(STARTING_HINTS), "seed {seed}");
+            }
+            spent += with.hints_used;
+        }
+        assert!(spent > 0);
+    }
+
+    #[test]
     fn records_replay() {
         for agent in AgentKind::ALL {
             for seed in 0..10 {
-                let record = play_run(seed, agent, PathKind::Random);
+                let record = play_run(seed, agent, PathKind::Random, false);
                 let (run, _) = Run::replay(seed, &record.actions).unwrap();
                 assert_eq!(run.view().health(), record.health);
                 assert_eq!(run.view().floor(), record.floor);
@@ -483,7 +591,7 @@ mod tests {
     fn cautious_follows_the_chances() {
         let mut choices = 0;
         for seed in 0..60 {
-            let record = play_run(seed, AgentKind::Solver, PathKind::Random);
+            let record = play_run(seed, AgentKind::Solver, PathKind::Random, false);
             let mut run = Run::new(seed);
             for &action in &record.actions {
                 if matches!(action, RunAction::Enter(_)) {
@@ -517,7 +625,7 @@ mod tests {
 
     #[test]
     fn batch_counts_add_up() {
-        let report = run_runs(AgentKind::Rules, PathKind::Random, 300, 7);
+        let report = run_runs(AgentKind::Rules, PathKind::Random, false, 300, 7);
         assert_eq!(report.won + report.lost + report.abandoned, 300);
         assert_eq!(
             report.ended_on.iter().sum::<u32>(),
@@ -529,8 +637,8 @@ mod tests {
 
     #[test]
     fn same_batch_twice() {
-        let first = run_runs(AgentKind::Random, PathKind::Random, 100, 3);
-        let second = run_runs(AgentKind::Random, PathKind::Random, 100, 3);
+        let first = run_runs(AgentKind::Random, PathKind::Random, false, 100, 3);
+        let second = run_runs(AgentKind::Random, PathKind::Random, false, 100, 3);
         assert_eq!(first, second);
         assert_eq!(first.to_string(), second.to_string());
     }
@@ -540,8 +648,8 @@ mod tests {
     #[test]
     #[ignore = "plays 4,000 runs: release builds only"]
     fn difficulty() {
-        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, 2_000, 0);
-        let rules = run_runs(AgentKind::Rules, PathKind::Random, 2_000, 0);
+        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, false, 2_000, 0);
+        let rules = run_runs(AgentKind::Rules, PathKind::Random, false, 2_000, 0);
         println!("{solver}\n{rules}");
         let rate = solver.win_rate();
         assert!((0.45..=0.55).contains(&rate), "solver wins {rate}");
@@ -559,8 +667,8 @@ mod tests {
     #[test]
     #[ignore = "plays 4,000 runs: release builds only"]
     fn scouting_pays() {
-        let cautious = run_runs(AgentKind::Solver, PathKind::Cautious, 2_000, 0);
-        let random = run_runs(AgentKind::Solver, PathKind::Random, 2_000, 0);
+        let cautious = run_runs(AgentKind::Solver, PathKind::Cautious, false, 2_000, 0);
+        let random = run_runs(AgentKind::Solver, PathKind::Random, false, 2_000, 0);
         println!("{cautious}\n{random}");
         let (c, r) = (cautious.mean_elites(), random.mean_elites());
         assert!(
@@ -571,8 +679,8 @@ mod tests {
 
     #[test]
     fn solver_beats_rules() {
-        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, 40, 11);
-        let rules = run_runs(AgentKind::Rules, PathKind::Cautious, 40, 11);
+        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, false, 40, 11);
+        let rules = run_runs(AgentKind::Rules, PathKind::Cautious, false, 40, 11);
         assert!(solver.won > rules.won, "solver {solver}\nrules {rules}");
     }
 }

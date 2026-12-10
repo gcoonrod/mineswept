@@ -14,6 +14,10 @@
 //! [`MineHits::Survive`]). The run is lost when health reaches 0, and won by
 //! clearing a room on the last floor.
 //!
+//! Clearing a room earns gold ([`ROOM_GOLD`], or [`ELITE_GOLD`] for an
+//! elite). The run starts with [`STARTING_HINTS`] hint charges, spent by
+//! [`RunAction::Hint`]; the hint itself comes from the board view.
+//!
 //! Like a board, a run is driven by actions and answers with events, and is
 //! fully reproducible from its seed and the actions played
 //! ([`Run::replay`]). The map, and each room's board seed ([`room_seed`]),
@@ -59,6 +63,15 @@ pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, room_
 /// Health at the start of a run.
 pub const STARTING_HEALTH: u8 = 3;
 
+/// Hint charges at the start of a run: each [`RunAction::Hint`] spends one.
+pub const STARTING_HINTS: u8 = 2;
+
+/// Gold for clearing an ordinary room.
+pub const ROOM_GOLD: u32 = 10;
+
+/// Gold for clearing an elite room.
+pub const ELITE_GOLD: u32 = 25;
+
 /// The ordinary board of each floor, never easier than the floor before.
 /// Elite rooms are harder: see [`elite_config`]. Tuned with `mineswept-sim
 /// runs` so that its solver agent wins about half its runs.
@@ -99,15 +112,20 @@ pub enum RunAction {
     /// Leave a cleared room for the room in this column on the next floor,
     /// which must touch it: the same column or one to either side.
     Enter(usize),
+    /// Spend a hint charge on the current room's board. The run only counts
+    /// the charge: the hint itself is a function of the board view, which
+    /// frontends compute (with `mineswept_solver::hint`).
+    Hint,
 }
 
 /// Something that happened in a run as the result of a [`RunAction`].
 ///
 /// For one action the events come in this order: the board's events, each
-/// mine hit followed by the health lost; then [`RunEvent::RoomCleared`] (and
-/// [`RunEvent::RunWon`] on the last floor) if the board was won; and
-/// [`RunEvent::RunLost`] if health reached 0. Losing takes precedence: a
-/// board won by the same action that takes the last health clears nothing.
+/// mine hit followed by the health lost; then, if the board was won,
+/// [`RunEvent::RoomCleared`], [`RunEvent::GoldEarned`] and, on the last
+/// floor, [`RunEvent::RunWon`]; and [`RunEvent::RunLost`] if health reached
+/// 0. Losing takes precedence: a board won by the same action that takes the
+/// last health clears nothing and earns nothing.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEvent {
@@ -137,6 +155,18 @@ pub enum RunEvent {
         /// Its board's seed.
         seed: u64,
     },
+    /// Gold for clearing a room.
+    GoldEarned {
+        /// Gold earned by this room.
+        amount: u32,
+        /// Gold now held.
+        total: u32,
+    },
+    /// A hint charge was spent.
+    HintUsed {
+        /// Charges left.
+        charges: u8,
+    },
     /// A room on the last floor was cleared.
     RunWon,
     /// Health reached 0.
@@ -154,6 +184,10 @@ pub enum RunRejection {
     Unreachable,
     /// The run is already won or lost.
     RunOver,
+    /// A hint was asked for with no charges left.
+    NoHintCharges,
+    /// A hint was asked for on a board already won.
+    NothingToHint,
 }
 
 /// Where a run is.
@@ -176,6 +210,8 @@ pub struct Run {
     path: Vec<MapPos>,
     board: Board,
     health: u8,
+    gold: u32,
+    hint_charges: u8,
     status: RunStatus,
 }
 
@@ -191,6 +227,8 @@ impl Run {
             map,
             path: vec![start],
             health: STARTING_HEALTH,
+            gold: 0,
+            hint_charges: STARTING_HINTS,
             status: RunStatus::InProgress,
         }
     }
@@ -255,12 +293,33 @@ impl Run {
                 } else if self.board.status() == BoardStatus::Won {
                     let room = self.position();
                     events.push(RunEvent::RoomCleared { room });
+                    let amount = match self.map.kind(room) {
+                        RoomKind::Ordinary => ROOM_GOLD,
+                        RoomKind::Elite => ELITE_GOLD,
+                    };
+                    self.gold += amount;
+                    events.push(RunEvent::GoldEarned {
+                        amount,
+                        total: self.gold,
+                    });
                     if room.floor + 1 == FLOOR_COUNT {
                         self.status = RunStatus::Won;
                         events.push(RunEvent::RunWon);
                     }
                 }
                 Ok(events)
+            }
+            RunAction::Hint => {
+                if self.board.status() == BoardStatus::Won {
+                    return Err(RunRejection::NothingToHint);
+                }
+                if self.hint_charges == 0 {
+                    return Err(RunRejection::NoHintCharges);
+                }
+                self.hint_charges -= 1;
+                Ok(vec![RunEvent::HintUsed {
+                    charges: self.hint_charges,
+                }])
             }
         }
     }
@@ -312,6 +371,18 @@ impl<'a> RunView<'a> {
     #[must_use]
     pub const fn health(&self) -> u8 {
         self.run.health
+    }
+
+    /// Gold held.
+    #[must_use]
+    pub const fn gold(&self) -> u32 {
+        self.run.gold
+    }
+
+    /// Hint charges left.
+    #[must_use]
+    pub const fn hint_charges(&self) -> u8 {
+        self.run.hint_charges
     }
 
     /// The current room's floor, 0-based.

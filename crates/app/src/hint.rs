@@ -3,6 +3,7 @@
 //! `mineswept-solver`; this module only shows it.
 
 use bevy::prelude::*;
+use mineswept_run::RunRejection;
 use mineswept_solver::{Hint, HintKind, hint};
 
 use crate::game::Game;
@@ -16,14 +17,17 @@ pub const HINT_WRONG_FLAG: Color = Color::srgb(0.85, 0.35, 0.75);
 /// Frame colour for the safest guess.
 pub const HINT_GUESS: Color = Color::srgb(0.95, 0.75, 0.25);
 
-/// The hint on screen, and how many hints the current run (or single board)
-/// has used.
+/// The hint on screen, how many hints the current single board has used,
+/// and whether the run just ran out of hint charges.
 #[derive(Resource, Debug, Default)]
 pub struct Hints {
     /// Shown until the next action, a new room or a new run.
     pub shown: Option<Hint>,
-    /// Hints given in the current run, or on the current single board.
+    /// Hints given on the current single board. Runs count charges instead.
     pub used: u32,
+    /// H was pressed in a run with no charges left; shown until the next
+    /// action, a new room or a new run.
+    pub out_of_charges: bool,
 }
 
 /// The frame drawn behind the hinted tile, showing in the gap around it.
@@ -36,6 +40,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(AppState::Playing), |mut hints: ResMut<Hints>| {
             // Leaving the board (for the map or the end) ends its hint.
             hints.shown = None;
+            hints.out_of_charges = false;
         })
         .add_systems(
             Update,
@@ -62,17 +67,29 @@ fn spawn_frame(mut commands: Commands) {
 }
 
 /// H shows the hint for the board as it is now. Asking again before
-/// anything changes shows the same hint and doesn't count twice.
-pub fn hint_on_key(keys: Res<ButtonInput<KeyCode>>, game: Res<Game>, mut hints: ResMut<Hints>) {
+/// anything changes shows the same hint and costs nothing. In a run a new
+/// hint spends a charge; with none left, no hint is shown.
+pub fn hint_on_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut game: ResMut<Game>,
+    mut hints: ResMut<Hints>,
+) {
     if !keys.just_pressed(KeyCode::KeyH) {
         return;
     }
     let Some(next) = hint(game.board_view()) else {
         return;
     };
-    if hints.shown != Some(next) {
-        hints.shown = Some(next);
-        hints.used += 1;
+    if hints.shown == Some(next) {
+        return;
+    }
+    match game.use_hint() {
+        Ok(()) => {
+            hints.shown = Some(next);
+            hints.used += 1;
+        }
+        Err(RunRejection::NoHintCharges) => hints.out_of_charges = true,
+        Err(rejection) => debug!("hint refused: {rejection:?}"),
     }
 }
 
@@ -80,6 +97,7 @@ pub fn hint_on_key(keys: Res<ButtonInput<KeyCode>>, game: Res<Game>, mut hints: 
 fn clear_on_action(mut actions: MessageReader<PlayerAction>, mut hints: ResMut<Hints>) {
     if actions.read().count() > 0 {
         hints.shown = None;
+        hints.out_of_charges = false;
     }
 }
 
