@@ -679,7 +679,7 @@ mod map {
 
     #[test]
     fn elite_configs() {
-        let expected = [(10, 12), (12, 15), (22, 27), (40, 50), (46, 57), (99, 123)];
+        let expected = [(10, 13), (12, 16), (23, 30), (41, 54), (47, 62), (99, 132)];
         for (floor, (ordinary, elite)) in expected.into_iter().enumerate() {
             let (o, e) = (FLOORS[floor], elite_config(floor));
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");

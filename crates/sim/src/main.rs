@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use mineswept_core::BoardConfig;
 use mineswept_sim::{
-    AgentKind, Boards, Replay, board_spec, parse_board, play_boards, record_text, run_batch,
+    AgentKind, Boards, PathKind, Replay, board_spec, parse_board, play_boards, record_text,
+    run_batch, run_runs,
 };
 
 const USAGE: &str = "\
@@ -16,12 +17,16 @@ usage:
   mineswept-sim run    [--agent rules|random|solver] [--board W,H,M] [--games N] [--seed S] [--no-guess]
   mineswept-sim play   [--agent rules|random|solver] [--board W,H,M] --seed S [--out FILE] [--no-guess]
   mineswept-sim replay FILE
+  mineswept-sim runs   [--agent rules|random|solver] [--path random|cautious] [--runs N] [--seed S]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
   replay  play a replay file again and check it ends as recorded
+  runs    play N seeded runs (default 1000, base seed 0) and print statistics:
+          the agent plays each room, the path policy picks the next room
 
-  --agent defaults to rules, --board to 9,9,10 (W wide, H high, M mines)
+  --agent defaults to rules, but to solver for runs; --path to cautious
+  --board defaults to 9,9,10 (W wide, H high, M mines)
   --no-guess swaps each board, at its first reveal, for one that can be won
              without guessing, searched from the game's seed";
 
@@ -62,6 +67,11 @@ fn run(args: &[String]) -> Result<(), Failure> {
             rest,
             &["agent", "board", "seed", "out"],
             &["no-guess"],
+        )?),
+        "runs" => runs_command(&Flags::parse(
+            rest,
+            &["agent", "path", "runs", "seed"],
+            &[],
         )?),
         "replay" => match rest {
             [file] => replay_command(file),
@@ -112,8 +122,18 @@ impl Flags {
     }
 
     fn agent(&self) -> Result<AgentKind, Failure> {
-        let name = self.get("agent").unwrap_or("rules");
+        self.agent_or("rules")
+    }
+
+    fn agent_or(&self, default: &str) -> Result<AgentKind, Failure> {
+        let name = self.get("agent").unwrap_or(default);
         AgentKind::from_name(name).ok_or_else(|| Failure::Usage(format!("unknown agent {name:?}")))
+    }
+
+    fn path(&self) -> Result<PathKind, Failure> {
+        let name = self.get("path").unwrap_or("cautious");
+        PathKind::from_name(name)
+            .ok_or_else(|| Failure::Usage(format!("unknown path policy {name:?}")))
     }
 
     fn board(&self) -> Result<BoardConfig, Failure> {
@@ -142,6 +162,17 @@ fn run_command(flags: &Flags) -> Result<(), Failure> {
     let report = run_batch(agent, config, games, seed, flags.boards())
         .map_err(|error| Failure::Usage(error.to_string()))?;
     emit(&report.to_string())
+}
+
+fn runs_command(flags: &Flags) -> Result<(), Failure> {
+    let agent = flags.agent_or("solver")?;
+    let path = flags.path()?;
+    let runs = flags.number::<u32>("runs")?.unwrap_or(1000);
+    if runs == 0 {
+        return Err(Failure::Usage("--runs must be at least 1".into()));
+    }
+    let seed = flags.number::<u64>("seed")?.unwrap_or(0);
+    emit(&run_runs(agent, path, runs, seed).to_string())
 }
 
 fn play_command(flags: &Flags) -> Result<(), Failure> {

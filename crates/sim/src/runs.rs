@@ -1,0 +1,562 @@
+//! Playing whole runs: a board agent plays each room, and a path policy
+//! chooses the next room on the map.
+
+use std::fmt;
+
+use mineswept_core::{BoardConfig, BoardStatus, GameEvent, GameRng};
+use mineswept_run::{
+    FLOOR_COUNT, MAP_WIDTH, MapPos, RoomKind, Run, RunAction, RunEvent, RunRejection, RunStatus,
+    RunView, elite_chances,
+};
+
+use crate::agents::AgentKind;
+use crate::batch::{KEPT_LOSSES, wilson_interval};
+use crate::game::action_limit;
+
+/// Mixed into a run's seed, with the floor, to seed each room's board agent.
+const ROOM_AGENT_SALT: u64 = 0x524F_4F4D_A6E7_0001;
+/// Mixed into a run's seed to seed the random path policy.
+const PATH_SALT: u64 = 0x5041_5448_5EED_0001;
+
+/// Chooses the next room once a room is cleared.
+pub trait PathPolicy {
+    /// The column of the next floor to enter: one of the rooms reachable
+    /// from the current room. Only asked when there is a next floor.
+    fn choose(&mut self, run: &RunView<'_>) -> usize;
+}
+
+/// Picks uniformly among the reachable rooms.
+#[derive(Debug, Clone)]
+pub struct RandomPath {
+    rng: GameRng,
+}
+
+impl RandomPath {
+    /// The random path policy for the run with `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: GameRng::new(seed ^ PATH_SALT),
+        }
+    }
+}
+
+impl PathPolicy for RandomPath {
+    fn choose(&mut self, run: &RunView<'_>) -> usize {
+        let rooms: Vec<MapPos> = run.map().reachable().collect();
+        let count = u64::try_from(rooms.len()).expect("at most 3 rooms");
+        let pick = usize::try_from(self.rng.below(count)).expect("below 3");
+        rooms[pick].column
+    }
+}
+
+/// Takes the reachable room least likely to be an elite, judged from the
+/// danger numbers seen ([`elite_chances`]). Ties go to the room nearest the
+/// middle column, then to the lower column.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CautiousPath;
+
+impl PathPolicy for CautiousPath {
+    fn choose(&mut self, run: &RunView<'_>) -> usize {
+        let map = run.map();
+        cautious_choice(&elite_chances(map), map.reachable().map(|room| room.column))
+            .expect("a cleared room below the last floor has rooms above it")
+    }
+}
+
+/// The column among `reachable` with the lowest chance in `chances`; ties
+/// go to the column nearest the middle, then to the lower column.
+fn cautious_choice(chances: &[f64], reachable: impl Iterator<Item = usize>) -> Option<usize> {
+    let middle = MAP_WIDTH / 2;
+    reachable.min_by(|&a, &b| {
+        chances[a]
+            .total_cmp(&chances[b])
+            .then(a.abs_diff(middle).cmp(&b.abs_diff(middle)))
+            .then(a.cmp(&b))
+    })
+}
+
+/// The built-in path policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PathKind {
+    /// [`RandomPath`].
+    Random,
+    /// [`CautiousPath`].
+    Cautious,
+}
+
+impl PathKind {
+    /// Every policy.
+    pub const ALL: [Self; 2] = [Self::Random, Self::Cautious];
+
+    /// The policy's name on the command line.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Random => "random",
+            Self::Cautious => "cautious",
+        }
+    }
+
+    /// The policy with this name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// A fresh policy for the run with `seed`.
+    #[must_use]
+    pub fn build(self, seed: u64) -> Box<dyn PathPolicy> {
+        match self {
+            Self::Random => Box::new(RandomPath::new(seed)),
+            Self::Cautious => Box::new(CautiousPath),
+        }
+    }
+}
+
+impl fmt::Display for PathKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Why a run stopped before it was won or lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunAbandoned {
+    /// The run refused an action.
+    Refused {
+        /// The refused action.
+        action: RunAction,
+        /// Why.
+        rejection: RunRejection,
+    },
+    /// A room reached the board action limit without being cleared.
+    ActionLimit,
+}
+
+/// How a simulated run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// A room on the last floor was cleared.
+    Won,
+    /// Health ran out.
+    Lost,
+    /// The run stopped before it was won or lost.
+    Abandoned(RunAbandoned),
+}
+
+/// Everything about one simulated run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    /// The run's seed.
+    pub seed: u64,
+    /// Every action played, in order. A refused action is the last one.
+    pub actions: Vec<RunAction>,
+    /// How the run ended.
+    pub outcome: RunOutcome,
+    /// The floor the run ended on, 0-based.
+    pub floor: usize,
+    /// Health left.
+    pub health: u8,
+    /// Mines revealed.
+    pub mines_hit: u32,
+    /// Elite rooms entered.
+    pub elites: u32,
+    /// Board moves the agents could not prove safe.
+    pub guesses: u32,
+}
+
+/// The board agent's seed for the room on `floor` of the run with `seed`.
+fn room_agent_seed(seed: u64, floor: usize) -> u64 {
+    let floor = u64::try_from(floor).expect("a floor fits in u64");
+    seed ^ ROOM_AGENT_SALT.wrapping_mul(floor + 1)
+}
+
+/// The current board's size and mine count.
+fn board_config(run: &Run) -> BoardConfig {
+    let board = run.view().board();
+    BoardConfig::new(board.width(), board.height(), board.mine_count())
+}
+
+/// Plays the run with `seed` to the end: a fresh `agent` plays each room's
+/// board, and a `path` policy chooses each next room.
+#[must_use]
+pub fn play_run(seed: u64, agent: AgentKind, path: PathKind) -> RunRecord {
+    let mut run = Run::new(seed);
+    let mut policy = path.build(seed);
+    let mut room_agent = agent.build(room_agent_seed(seed, 0));
+    let mut room_actions = 0;
+    let mut record = RunRecord {
+        seed,
+        actions: Vec::new(),
+        outcome: RunOutcome::Won,
+        floor: 0,
+        health: 0,
+        mines_hit: 0,
+        elites: 0,
+        guesses: 0,
+    };
+    record.outcome = loop {
+        match run.view().status() {
+            RunStatus::Won => break RunOutcome::Won,
+            RunStatus::Lost => break RunOutcome::Lost,
+            RunStatus::InProgress => {}
+        }
+        let action = if run.view().board().status() == BoardStatus::Won {
+            RunAction::Enter(policy.choose(&run.view()))
+        } else {
+            if room_actions >= action_limit(board_config(&run)) {
+                break RunOutcome::Abandoned(RunAbandoned::ActionLimit);
+            }
+            room_actions += 1;
+            let mv = room_agent.next_move(&run.view().board());
+            record.guesses += u32::from(mv.guess);
+            RunAction::Board(mv.action)
+        };
+        record.actions.push(action);
+        let events = match run.apply(action) {
+            Ok(events) => events,
+            Err(rejection) => {
+                break RunOutcome::Abandoned(RunAbandoned::Refused { action, rejection });
+            }
+        };
+        for event in events {
+            match event {
+                RunEvent::Board(GameEvent::MineHit { .. }) => record.mines_hit += 1,
+                RunEvent::RoomEntered { room, kind, .. } => {
+                    record.elites += u32::from(kind == RoomKind::Elite);
+                    room_agent = agent.build(room_agent_seed(seed, room.floor));
+                    room_actions = 0;
+                }
+                _ => {}
+            }
+        }
+    };
+    record.floor = run.view().floor();
+    record.health = run.view().health();
+    record
+}
+
+/// What happened over a batch of simulated runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunBatchReport {
+    /// The board agent.
+    pub agent: AgentKind,
+    /// The path policy.
+    pub path: PathKind,
+    /// The seed the runs' seeds were drawn from.
+    pub base_seed: u64,
+    /// Runs played.
+    pub runs: u32,
+    /// Runs won.
+    pub won: u32,
+    /// Runs lost.
+    pub lost: u32,
+    /// Runs abandoned.
+    pub abandoned: u32,
+    /// For each floor, the runs lost or abandoned there.
+    pub ended_on: [u32; FLOOR_COUNT],
+    /// Health left, summed over won runs.
+    pub health_at_wins: u64,
+    /// Mines hit over all runs.
+    pub mines_hit: u64,
+    /// Elite rooms entered over all runs.
+    pub elites: u64,
+    /// Guesses over all runs.
+    pub guesses: u64,
+    /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
+    pub first_losses: Vec<u64>,
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "totals stay far below 2^52 in any batch that finishes"
+)]
+fn per(total: u64, count: u32) -> f64 {
+    total as f64 / f64::from(count.max(1))
+}
+
+impl RunBatchReport {
+    /// The share of runs won, from 0 to 1.
+    #[must_use]
+    pub fn win_rate(&self) -> f64 {
+        f64::from(self.won) / f64::from(self.runs.max(1))
+    }
+
+    /// The 95% Wilson score interval of the win rate.
+    #[must_use]
+    pub fn win_interval(&self) -> (f64, f64) {
+        wilson_interval(self.won, self.runs)
+    }
+
+    /// Mean health left in won runs, if any were won.
+    #[must_use]
+    pub fn mean_health_at_win(&self) -> Option<f64> {
+        (self.won > 0).then(|| per(self.health_at_wins, self.won))
+    }
+
+    /// Mean mines hit per run.
+    #[must_use]
+    pub fn mean_mines_hit(&self) -> f64 {
+        per(self.mines_hit, self.runs)
+    }
+
+    /// Mean elite rooms entered per run.
+    #[must_use]
+    pub fn mean_elites(&self) -> f64 {
+        per(self.elites, self.runs)
+    }
+
+    /// Mean guesses per run.
+    #[must_use]
+    pub fn mean_guesses(&self) -> f64 {
+        per(self.guesses, self.runs)
+    }
+
+    /// The share of runs that ended (lost or abandoned) before `floor`,
+    /// 0-based: those that never cleared a room on it.
+    #[must_use]
+    pub fn ended_before(&self, floor: usize) -> f64 {
+        let ended: u32 = self.ended_on[..floor.min(FLOOR_COUNT)].iter().sum();
+        f64::from(ended) / f64::from(self.runs.max(1))
+    }
+}
+
+/// Plays `runs` runs with a board `agent` and a `path` policy. Run `i` uses
+/// the `i`-th value drawn from `GameRng::new(base_seed)` as its seed.
+#[must_use]
+pub fn run_runs(agent: AgentKind, path: PathKind, runs: u32, base_seed: u64) -> RunBatchReport {
+    let mut seeds = GameRng::new(base_seed);
+    let mut report = RunBatchReport {
+        agent,
+        path,
+        base_seed,
+        runs,
+        won: 0,
+        lost: 0,
+        abandoned: 0,
+        ended_on: [0; FLOOR_COUNT],
+        health_at_wins: 0,
+        mines_hit: 0,
+        elites: 0,
+        guesses: 0,
+        first_losses: Vec::new(),
+    };
+    for _ in 0..runs {
+        let seed = seeds.next_u64();
+        let record = play_run(seed, agent, path);
+        report.mines_hit += u64::from(record.mines_hit);
+        report.elites += u64::from(record.elites);
+        report.guesses += u64::from(record.guesses);
+        match record.outcome {
+            RunOutcome::Won => {
+                report.won += 1;
+                report.health_at_wins += u64::from(record.health);
+            }
+            RunOutcome::Lost => {
+                report.lost += 1;
+                report.ended_on[record.floor] += 1;
+                if report.first_losses.len() < KEPT_LOSSES {
+                    report.first_losses.push(seed);
+                }
+            }
+            RunOutcome::Abandoned(_) => {
+                report.abandoned += 1;
+                report.ended_on[record.floor] += 1;
+            }
+        }
+    }
+    report
+}
+
+fn percent(fraction: f64) -> String {
+    format!("{:.1}%", fraction * 100.0)
+}
+
+impl fmt::Display for RunBatchReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (low, high) = self.win_interval();
+        writeln!(
+            f,
+            "agent {}, path {}, {} runs, base seed {}",
+            self.agent, self.path, self.runs, self.base_seed
+        )?;
+        writeln!(
+            f,
+            "won        {:>6}  {}  (95% CI {} to {})",
+            self.won,
+            percent(self.win_rate()),
+            percent(low),
+            percent(high)
+        )?;
+        writeln!(f, "lost       {:>6}", self.lost)?;
+        writeln!(f, "abandoned  {:>6}", self.abandoned)?;
+        write!(f, "ended on floor    ")?;
+        for floor in 1..=FLOOR_COUNT {
+            write!(f, "{floor:>6}")?;
+        }
+        writeln!(f)?;
+        write!(f, "runs              ")?;
+        for ended in self.ended_on {
+            write!(f, "{ended:>6}")?;
+        }
+        writeln!(f)?;
+        match self.mean_health_at_win() {
+            Some(health) => writeln!(f, "health left after a win  {health:>5.2}")?,
+            None => writeln!(f, "health left after a win      -")?,
+        }
+        writeln!(f, "mines hit per run        {:>5.2}", self.mean_mines_hit())?;
+        writeln!(f, "elites entered per run   {:>5.2}", self.mean_elites())?;
+        writeln!(f, "guesses per run          {:>5.2}", self.mean_guesses())?;
+        if !self.first_losses.is_empty() {
+            let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
+            writeln!(f, "first losses (run seeds): {}", seeds.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solver_runs_end_won_or_lost() {
+        for path in PathKind::ALL {
+            for seed in 0..15 {
+                let record = play_run(seed, AgentKind::Solver, path);
+                assert!(
+                    matches!(record.outcome, RunOutcome::Won | RunOutcome::Lost),
+                    "{path} seed {seed}: {:?}",
+                    record.outcome
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn same_run_twice() {
+        for agent in AgentKind::ALL {
+            for path in PathKind::ALL {
+                for seed in 0..5 {
+                    assert_eq!(
+                        play_run(seed, agent, path),
+                        play_run(seed, agent, path),
+                        "{agent} {path} {seed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn records_replay() {
+        for agent in AgentKind::ALL {
+            for seed in 0..10 {
+                let record = play_run(seed, agent, PathKind::Random);
+                let (run, _) = Run::replay(seed, &record.actions).unwrap();
+                assert_eq!(run.view().health(), record.health);
+                assert_eq!(run.view().floor(), record.floor);
+                let won = run.view().status() == RunStatus::Won;
+                assert_eq!(won, record.outcome == RunOutcome::Won, "{agent} {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn cautious_takes_the_lowest_chance() {
+        // A proven elite in column 1, a proven ordinary room in column 2.
+        let chances = [0.3, 1.0, 0.0, 0.5, 0.2];
+        assert_eq!(cautious_choice(&chances, 1..=3), Some(2));
+        // Ties: nearest the middle, then the lower column.
+        let even = [0.5; MAP_WIDTH];
+        assert_eq!(cautious_choice(&even, 1..=3), Some(2));
+        assert_eq!(cautious_choice(&even, 0..=1), Some(1));
+        let edges = [0.2, 0.9, 0.9, 0.9, 0.2];
+        assert_eq!(cautious_choice(&edges, [0, 4].into_iter()), Some(0));
+        assert_eq!(cautious_choice(&chances, std::iter::empty()), None);
+    }
+
+    /// At every room choice of many simulated runs, the cautious policy
+    /// takes a reachable room with the lowest elite chance.
+    #[test]
+    fn cautious_follows_the_chances() {
+        let mut choices = 0;
+        for seed in 0..60 {
+            let record = play_run(seed, AgentKind::Solver, PathKind::Random);
+            let mut run = Run::new(seed);
+            for &action in &record.actions {
+                if matches!(action, RunAction::Enter(_)) {
+                    let view = run.view();
+                    let chances = elite_chances(view.map());
+                    let reachable: Vec<usize> = view.map().reachable().map(|r| r.column).collect();
+                    let lowest = reachable
+                        .iter()
+                        .map(|&c| chances[c])
+                        .fold(f64::INFINITY, f64::min);
+                    let choice = CautiousPath.choose(&view);
+                    assert!(reachable.contains(&choice), "seed {seed}");
+                    assert_eq!(chances[choice], lowest, "seed {seed}");
+                    choices += 1;
+                }
+                run.apply(action).unwrap();
+            }
+        }
+        assert!(choices > 100, "only {choices} choices");
+    }
+
+    #[test]
+    fn random_reaches_every_column() {
+        let run = Run::new(1);
+        let mut seen = [false; MAP_WIDTH];
+        for seed in 0..50 {
+            seen[RandomPath::new(seed).choose(&run.view())] = true;
+        }
+        assert_eq!(seen, [false, true, true, true, false]);
+    }
+
+    #[test]
+    fn batch_counts_add_up() {
+        let report = run_runs(AgentKind::Rules, PathKind::Random, 300, 7);
+        assert_eq!(report.won + report.lost + report.abandoned, 300);
+        assert_eq!(
+            report.ended_on.iter().sum::<u32>(),
+            report.lost + report.abandoned
+        );
+        assert_eq!(report.abandoned, 0);
+        assert!(report.first_losses.len() <= KEPT_LOSSES);
+    }
+
+    #[test]
+    fn same_batch_twice() {
+        let first = run_runs(AgentKind::Random, PathKind::Random, 100, 3);
+        let second = run_runs(AgentKind::Random, PathKind::Random, 100, 3);
+        assert_eq!(first, second);
+        assert_eq!(first.to_string(), second.to_string());
+    }
+
+    /// The difficulty target: run in release with
+    /// `cargo test --release -p mineswept-sim -- --ignored difficulty`.
+    #[test]
+    #[ignore = "plays 4,000 runs: release builds only"]
+    fn difficulty() {
+        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, 2_000, 0);
+        let rules = run_runs(AgentKind::Rules, PathKind::Random, 2_000, 0);
+        println!("{solver}\n{rules}");
+        let rate = solver.win_rate();
+        assert!((0.45..=0.55).contains(&rate), "solver wins {rate}");
+        // Floors 1 to 4 are 0 to 3.
+        assert!(
+            rules.ended_before(4) > 0.5,
+            "rules end early in {}",
+            rules.ended_before(4)
+        );
+    }
+
+    #[test]
+    fn solver_beats_rules() {
+        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, 40, 11);
+        let rules = run_runs(AgentKind::Rules, PathKind::Cautious, 40, 11);
+        assert!(solver.won > rules.won, "solver {solver}\nrules {rules}");
+    }
+}

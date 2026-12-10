@@ -26,7 +26,7 @@ crates/
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
   run/              mineswept-run: a seeded run across a fogged dungeon map, with health
-  sim/              mineswept-sim: headless play by agents, statistics, replays
+  sim/              mineswept-sim: headless play of boards and runs by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
   ci.sh             every check CI runs
@@ -146,6 +146,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
+| `runs [--agent A] [--path P] [--runs N] [--seed S]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -235,6 +236,63 @@ with single boards (`MINESWEPT_BOARD`), `MINESWEPT_NO_GUESS=1` swaps each
 board at the player's first reveal, keeping any flags already placed. Player
 builds include the solver only for hints.
 
+### Simulated runs
+
+`runs` plays whole [runs](#runs): the agent plays each room's board, and a path
+policy chooses the next room once a room is cleared. A run is reproducible from
+its seed, agent and path policy; a refused action, or a room reaching four
+actions per tile, abandons it.
+
+```
+cargo run --release -p mineswept-sim -- runs --runs 2000
+cargo run --release -p mineswept-sim -- runs --agent rules --path random --runs 2000
+```
+
+**Path policies:**
+- `cautious` (default): takes the reachable room least likely to be an elite,
+  from the danger numbers seen (`mineswept_run::elite_chances`, exact for the
+  map generator's rules). Ties go to the room nearest the middle column, then
+  to the lower column.
+- `random`: picks any reachable room.
+
+The agent defaults to `solver` for runs. The report gives wins with a 95%
+interval, losses and abandoned runs, how many runs ended on each floor, health
+left after a win, mines hit, elites entered and guesses per run, and the seeds
+of the first five lost runs:
+
+```
+agent solver, path cautious, 2000 runs, base seed 0
+won          1011  50.5%  (95% CI 48.4% to 52.7%)
+lost          989
+abandoned       0
+ended on floor         1     2     3     4     5     6
+runs                   0     4    19    75   224   667
+health left after a win   1.83
+mines hit per run         2.07
+elites entered per run    1.45
+guesses per run          10.27
+first losses (run seeds): 13804888775535289832, ...
+```
+
+Measured over 2,000 runs from base seed 0, in a release build (about 10 s for
+the `solver`, under 1 s for `rules`):
+
+| Agent, path | Won | Ended on floors 1 to 4 | Elites entered per run |
+|---|---|---|---|
+| `solver`, `cautious` | 50.5% (48.4% to 52.7%) | 4.9% | 1.45 |
+| `solver`, `random` | 50.3% (48.1% to 52.5%) | 4.9% | 1.44 |
+| `rules`, `random` | 0.2% (0.1% to 0.6%) | 71.1% | |
+| `rules`, `cautious` | 0.2% (0.1% to 0.5%) | 71.3% | 0.86 |
+
+The `random` agent loses every run on floor 1. Cautious paths barely help: a
+room's danger number counts all three rooms reachable from it alike, so it
+tells how many elites lie ahead but not which.
+
+`cargo test --release -p mineswept-sim -- --ignored difficulty` checks the
+tuning target: the `solver` with cautious paths wins 45% to 55% of these runs,
+and the `rules` agent with random paths ends more than half of them on floors
+1 to 4.
+
 ## Runs
 
 `mineswept-run` holds a run: a seeded descent through a dungeon map, one
@@ -253,18 +311,18 @@ floor 1   ? ? 0 ? ?
 | Floor | Board | Mines | Elite mines |
 |---|---|---|---|
 | 1 | 9x9 | 10 | (no elites) |
-| 2 | 9x9 | 12 | 15 |
-| 3 | 12x12 | 22 | 27 |
-| 4 | 16x16 | 40 | 50 |
-| 5 | 16x16 | 46 | 57 |
-| 6 | 30x16 | 99 | 123 |
+| 2 | 9x9 | 12 | 16 |
+| 3 | 12x12 | 23 | 30 |
+| 4 | 16x16 | 41 | 54 |
+| 5 | 16x16 | 47 | 62 |
+| 6 | 30x16 | 99 | 132 |
 
 - **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
   middle room of floor 1. Once a room's board is won, the player moves on to
   a room touching it on the next floor: diagonally left, straight ahead or
   diagonally right. Clearing a room on floor 6 wins the run.
 - **Elites:** floor 1 has none, and every later floor has 1 or 2. An elite
-  room's board is the floor's size with a quarter more mines.
+  room's board is the floor's size with a third more mines.
 - **Danger numbers and fog:** a room's kind stays hidden until the player
   enters it. Each room entered shows its danger number: how many of its up
   to 8 neighbouring rooms are elites, like a minesweeper number.
@@ -277,9 +335,9 @@ floor 1   ? ? 0 ? ?
 - **Replay:** the run's seed and the actions played reproduce it exactly
   (`Run::replay`).
 
-The floor table, the map's width and the elite counts are first guesses: in
-tests, the `solver` plays most runs to the end, so they will be tuned with
-simulated runs.
+The mine counts are tuned with [simulated runs](#simulated-runs): the
+`solver` agent, taking the safest-looking room, wins about half its runs, and
+the `rules` agent ends most runs by floor 4.
 
 ## Web build
 

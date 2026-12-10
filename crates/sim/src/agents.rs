@@ -39,11 +39,12 @@ impl Agent for RandomAgent {
 /// Plays whatever a single uncovered number proves, and guesses at random
 /// only when nothing is proven.
 ///
-/// For each uncovered number, in row-major order: if its flagged neighbours
+/// For each uncovered number, in row-major order: if its known mines
+/// (flagged or, on a board that survives mine hits, detonated neighbours)
 /// already account for its number, its first hidden neighbour is safe and is
-/// revealed; if its hidden and flagged neighbours together equal its number,
-/// its first hidden neighbour is a mine and is flagged. The agent only flags
-/// proven mines, so its flag counts can be trusted.
+/// revealed; if its hidden neighbours and known mines together equal its
+/// number, its first hidden neighbour is a mine and is flagged. The agent
+/// only flags proven mines, so its flag counts can be trusted.
 #[derive(Debug, Clone)]
 pub struct RulesAgent {
     rng: GameRng,
@@ -133,7 +134,8 @@ fn single_number_move(view: BoardView<'_>) -> Option<Move> {
                     hidden.get_or_insert(neighbour);
                     hidden_count += 1;
                 }
-                Some(TileView::Flagged) => flags += 1,
+                // A detonated mine is as known as a flagged one.
+                Some(TileView::Flagged | TileView::Detonated) => flags += 1,
                 _ => {}
             }
         }
@@ -284,6 +286,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whether `pos` holds a mine: probed on a copy, unflagging it first.
+    fn is_mine(board: &Board, pos: Pos) -> bool {
+        let mut copy = board.clone();
+        if copy.view().tile(pos) == Some(TileView::Flagged) {
+            copy.apply(Action::ToggleFlag(pos)).unwrap();
+        }
+        copy.apply(Action::Reveal(pos))
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, mineswept_core::GameEvent::MineHit { .. }))
+    }
+
+    /// On boards that survive mine hits, the rules agent's deductions stay
+    /// sound next to detonated mines.
+    #[test]
+    fn rules_agent_reads_detonated_mines() {
+        let mut beside_detonated = 0;
+        for seed in 0..300 {
+            let mut board =
+                Board::with_mine_hits(SMALL, seed, mineswept_core::MineHits::Survive).unwrap();
+            let mut agent = RulesAgent::new(seed);
+            for _ in 0..400 {
+                if board.status() == mineswept_core::BoardStatus::Won {
+                    break;
+                }
+                let mv = agent.next_move(&board.view());
+                if !mv.guess && board.view().mines_hit() > 0 {
+                    let (Action::Reveal(pos) | Action::ToggleFlag(pos)) = mv.action else {
+                        panic!("seed {seed}: unexpected {:?}", mv.action);
+                    };
+                    let flagging = matches!(mv.action, Action::ToggleFlag(_));
+                    assert_eq!(
+                        is_mine(&board, pos),
+                        flagging,
+                        "seed {seed}: {:?}",
+                        mv.action
+                    );
+                    beside_detonated += 1;
+                }
+                board.apply(mv.action).unwrap();
+            }
+        }
+        assert!(
+            beside_detonated > 100,
+            "only {beside_detonated} deductions after a mine hit"
+        );
     }
 
     /// Solver agent plays only proven moves: no deduced move uncovers a mine.
