@@ -174,7 +174,7 @@ A batch of seeded runs SHALL report:
 - for each floor, how many runs ended there;
 - mean health left in won runs;
 - mean mines hit, elites entered, hints used and gold earned per run;
-- mean gold spent, hint charges bought and healing bought per run;
+- mean gold spent, hint charges bought, healing bought and relics gained per run;
 - the seeds of the first few lost runs.
 
 Run `i` SHALL use the `i`-th value drawn from the batch's base seed.
@@ -214,10 +214,10 @@ Simulated runs SHALL have a hint option. With it, whenever the board agent's mov
 - **THEN** it ends with all its hint charges
 
 ### Requirement: Shopping in simulated runs
-In a simulated run, whenever a shop opens, the agent SHALL buy healing if it is hurt and can afford it, and then, when hints are on, buy hint charges while it can afford them. Cautious paths SHALL treat a known shop as a room with elite chance 0. Purchases SHALL be run actions, so recorded runs replay exactly.
+In a simulated run, whenever a shop opens, the agent SHALL buy healing if it is hurt and can afford it, then the shop's relic if it can afford it, and then, when hints are on, buy hint charges while it can afford them. Cautious paths SHALL treat a known shop as a room with elite chance 0. Purchases SHALL be run actions, so recorded runs replay exactly.
 
 #### Scenario: Healing first
-- **WHEN** a simulated run with 2 health and 40 gold reaches an open shop with hints on
+- **WHEN** a simulated run with 2 health and 40 gold reaches an open shop without a relic, with hints on
 - **THEN** it buys healing, then one hint charge, and leaves with 0 gold
 
 #### Scenario: No hints, no charges bought
@@ -227,3 +227,18 @@ In a simulated run, whenever a shop opens, the agent SHALL buy healing if it is 
 #### Scenario: Records replay
 - **WHEN** a simulated run with purchases is replayed from its seed and actions
 - **THEN** it ends as recorded
+
+#### Scenario: Relic before charges
+- **WHEN** a simulated run at full health with 65 gold reaches an open shop with a relic, with hints on
+- **THEN** it buys the relic, then one hint charge
+
+### Requirement: Relics in simulated runs
+In a simulated run, whenever relics are offered, the agent SHALL take the first of them in a fixed preference order. Taking SHALL be a run action, so recorded runs replay exactly.
+
+#### Scenario: Taking the preferred relic
+- **WHEN** a simulated run is offered relics
+- **THEN** it takes the one that comes first in the preference order
+
+#### Scenario: Records replay
+- **WHEN** a simulated run that took and bought relics is replayed from its seed and actions
+- **THEN** it ends as recorded, owning the same relics
