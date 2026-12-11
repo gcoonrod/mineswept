@@ -310,8 +310,11 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
                     HintKind::Safe | HintKind::Guess { .. } => Action::Reveal(shown.pos),
                 })
             } else {
-                record.guesses += u32::from(mv.guess);
-                RunAction::Board(unflag_first(&run, mv.action))
+                let action = unflag_first(&run, mv.action);
+                // Removing a Detector flag is no guess: the agent picks the
+                // tile again on its next move, and that reveal counts.
+                record.guesses += u32::from(mv.guess && action == mv.action);
+                RunAction::Board(action)
             }
         };
         record.actions.push(action);

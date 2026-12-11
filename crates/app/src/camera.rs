@@ -7,8 +7,10 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-/// Logical pixels kept free at the top of the window for the HUD.
-pub const HUD_SPACE: f32 = 64.0;
+/// Logical pixels kept free at the top of the window for the HUD: up to
+/// three lines of 18-pixel text (the run line, the relics line, and a hint
+/// or where to go next) below a 12-pixel inset.
+pub const HUD_SPACE: f32 = 88.0;
 /// Logical pixels kept free at the left, right and bottom.
 pub const MARGIN: f32 = 16.0;
 
