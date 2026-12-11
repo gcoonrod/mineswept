@@ -265,6 +265,7 @@ fn runs_spend_hints() {
         "gold spent per run",
         "charges bought per run",
         "healing bought per run",
+        "relics gained per run",
     ] {
         assert!(out.contains(line), "{line}: {out}");
     }

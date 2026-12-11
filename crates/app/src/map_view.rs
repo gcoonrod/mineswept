@@ -5,14 +5,15 @@
 //! entered never show their kind, so the screen never tells an elite from an
 //! ordinary room before the player enters it; scouted rooms show only their
 //! danger number, on the fogged colour. Known shops carry a shop mark, and
-//! the open shop's panel is drawn beside the map: see [`crate::shop_view`].
+//! the open shop's panel or an elite's relic offer is drawn beside the map:
+//! see [`crate::panel`].
 
 use bevy::prelude::*;
 use mineswept_run::{FLOOR_COUNT, MAP_WIDTH, MapPos, MapTile, RoomKind};
 
 use crate::camera::FitArea;
 use crate::game::Game;
-use crate::shop_view::shop_area;
+use crate::panel::panel_area;
 use crate::view::number_color;
 use crate::{AppState, ChooseRoom};
 
@@ -121,8 +122,8 @@ fn spawn_map(mut commands: Commands, game: Res<Game>) {
     };
     let map = run.map();
     let reachable: Vec<MapPos> = map.reachable().collect();
-    let area = if run.shop().is_some() {
-        map_area().union(shop_area())
+    let area = if run.shop().is_some() || run.offer().is_some() {
+        map_area().union(panel_area())
     } else {
         map_area()
     };

@@ -1,0 +1,235 @@
+//! Relics: lasting effects a run picks up from elite offers and shops.
+//!
+//! Each relic acts at fixed hook points of the run, all listed here:
+//!
+//! | Hook | Called | Relics |
+//! |---|---|---|
+//! | taking a relic | [`RunAction::TakeRelic`](crate::RunAction::TakeRelic), or buying one | Heart, Satchel |
+//! | [`max_health`] | health checks | Heart |
+//! | [`gold_bonus`] | a room's gold | Purse |
+//! | a mine hit | each mine revealed | Charm |
+//! | board setup | after a board's first reveal | Lantern, Detector |
+//! | [`scouts_both_sides`] | the map view's scouting | Spyglass |
+//! | [`shop_sight_floors`] | the map view's shop sight | Compass |
+//!
+//! Every draw (offers, shop relics, Lantern's and Detector's tiles) comes
+//! from the run's seed and the room, through [`draw_rng`]. None depends on
+//! where elites are, so [`elite_chances`](crate::elite_chances) stays exact.
+
+use mineswept_core::{Board, GameRng, Pos, TileView};
+
+use crate::{MapPos, room_seed};
+
+/// A relic: a lasting effect on the run, owned at most once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Relic {
+    /// +1 maximum and current health.
+    Heart,
+    /// +5 gold for each room cleared.
+    Purse,
+    /// +2 hint charges when taken.
+    Satchel,
+    /// The first mine revealed on each board costs no health.
+    Charm,
+    /// Each room entered scouts both its neighbours.
+    Spyglass,
+    /// Shops are seen three floors ahead instead of two.
+    Compass,
+    /// After a board's first reveal, one more safe tile is revealed.
+    Lantern,
+    /// After a board's first reveal, one hidden mine is flagged.
+    Detector,
+}
+
+impl Relic {
+    /// Every relic, in the order offers draw from.
+    pub const ALL: [Self; 8] = [
+        Self::Heart,
+        Self::Purse,
+        Self::Satchel,
+        Self::Charm,
+        Self::Spyglass,
+        Self::Compass,
+        Self::Lantern,
+        Self::Detector,
+    ];
+
+    /// Its name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Heart => "Heart",
+            Self::Purse => "Purse",
+            Self::Satchel => "Satchel",
+            Self::Charm => "Charm",
+            Self::Spyglass => "Spyglass",
+            Self::Compass => "Compass",
+            Self::Lantern => "Lantern",
+            Self::Detector => "Detector",
+        }
+    }
+
+    /// What it does, in a few words.
+    #[must_use]
+    pub const fn effect(self) -> &'static str {
+        match self {
+            Self::Heart => "+1 max health",
+            Self::Purse => "+5 gold per room",
+            Self::Satchel => "+2 hint charges",
+            Self::Charm => "first mine per board is free",
+            Self::Spyglass => "rooms scout both sides",
+            Self::Compass => "see shops 3 floors ahead",
+            Self::Lantern => "opens a safe tile on each board",
+            Self::Detector => "flags a mine on each board",
+        }
+    }
+}
+
+/// Relics an elite offers, at most.
+pub const OFFER_SIZE: usize = 3;
+/// The price of a shop's relic.
+pub const RELIC_PRICE: u32 = 50;
+/// The health a run starts with, and its maximum without Heart.
+pub const BASE_MAX_HEALTH: u8 = 3;
+/// Extra gold per room with Purse.
+pub const PURSE_GOLD: u32 = 5;
+/// Hint charges Satchel gives.
+pub const SATCHEL_HINTS: u8 = 2;
+/// Shop sight with Compass, in floors.
+pub const COMPASS_SIGHT_FLOORS: usize = 3;
+/// In fifths: a shop on floor index `f` (1 to 4) stocks a relic with chance
+/// `f` fifths, 20% to 80%.
+const SHOP_RELIC_FIFTHS: u64 = 5;
+
+/// What a draw is for: each has its own stream, so no draw moves another.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Draw {
+    Offer,
+    Shop,
+    Lantern,
+    Detector,
+}
+
+impl Draw {
+    const fn salt(self) -> u64 {
+        match self {
+            Self::Offer => 0x4F46_4645_525F_5245,
+            Self::Shop => 0x5348_4F50_5F52_454C,
+            Self::Lantern => 0x4C41_4E54_4552_4E21,
+            Self::Detector => 0x4445_5445_4354_4F52,
+        }
+    }
+}
+
+/// The generator for `draw` in `room` of a run seeded with `run_seed`.
+pub(crate) fn draw_rng(run_seed: u64, room: MapPos, draw: Draw) -> GameRng {
+    GameRng::new(room_seed(run_seed, room) ^ draw.salt())
+}
+
+/// The relics not in `owned`, in [`Relic::ALL`] order.
+fn unowned(owned: &[Relic]) -> Vec<Relic> {
+    Relic::ALL
+        .into_iter()
+        .filter(|relic| !owned.contains(relic))
+        .collect()
+}
+
+/// The relics an elite in `room` offers: up to [`OFFER_SIZE`] not owned.
+pub(crate) fn offer(run_seed: u64, room: MapPos, owned: &[Relic]) -> Vec<Relic> {
+    let mut left = unowned(owned);
+    let count = left.len().min(OFFER_SIZE);
+    draw_rng(run_seed, room, Draw::Offer).partial_shuffle(&mut left, count);
+    left.truncate(count);
+    left
+}
+
+/// The relic a shop in `room` stocks, if any. Whether it has one is drawn
+/// first, ignoring what is owned; then which, among the relics not owned.
+pub(crate) fn shop_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
+    let mut rng = draw_rng(run_seed, room, Draw::Shop);
+    let floor = u64::try_from(room.floor).unwrap_or(u64::MAX);
+    if rng.below(SHOP_RELIC_FIFTHS) >= floor {
+        return None;
+    }
+    let left = unowned(owned);
+    let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
+    let index = usize::try_from(rng.below(count)).ok()?;
+    left.get(index).copied()
+}
+
+/// The run's maximum health.
+pub(crate) fn max_health(owned: &[Relic]) -> u8 {
+    BASE_MAX_HEALTH + u8::from(owned.contains(&Relic::Heart))
+}
+
+/// Gold added to each room's.
+pub(crate) fn gold_bonus(owned: &[Relic]) -> u32 {
+    if owned.contains(&Relic::Purse) {
+        PURSE_GOLD
+    } else {
+        0
+    }
+}
+
+/// Whether each room entered scouts both its neighbours.
+pub(crate) fn scouts_both_sides(owned: &[Relic]) -> bool {
+    owned.contains(&Relic::Spyglass)
+}
+
+/// How many floors above a room entered the player sees shops.
+pub(crate) fn shop_sight_floors(owned: &[Relic]) -> usize {
+    if owned.contains(&Relic::Compass) {
+        COMPASS_SIGHT_FLOORS
+    } else {
+        crate::SHOP_SIGHT_FLOORS
+    }
+}
+
+/// Every position of `board`, row by row.
+fn positions(board: &Board) -> impl Iterator<Item = Pos> {
+    let config = board.config();
+    (0..config.height).flat_map(move |y| (0..config.width).map(move |x| Pos::new(x, y)))
+}
+
+/// Picks one of `tiles` with `rng`.
+fn pick(tiles: &[Pos], mut rng: GameRng) -> Option<Pos> {
+    let count = u64::try_from(tiles.len()).ok().filter(|&n| n > 0)?;
+    tiles.get(usize::try_from(rng.below(count)).ok()?).copied()
+}
+
+/// Lantern's tile on a started board: a hidden safe tile with no mines
+/// around it if any is hidden, else any hidden safe tile.
+pub(crate) fn lantern_tile(board: &Board, rng: GameRng) -> Option<Pos> {
+    let view = board.view();
+    let safe: Vec<Pos> = positions(board)
+        .filter(|&pos| view.tile(pos) == Some(TileView::Hidden))
+        .filter(|&pos| board.mine_at(pos) == Some(false))
+        .collect();
+    let zeros: Vec<Pos> = safe
+        .iter()
+        .copied()
+        .filter(|&pos| {
+            let (x, y) = (i32::from(pos.x), i32::from(pos.y));
+            (-1..=1).all(|dy| {
+                (-1..=1).all(|dx| {
+                    let near = u16::try_from(x + dx)
+                        .ok()
+                        .zip(u16::try_from(y + dy).ok())
+                        .map(|(nx, ny)| Pos::new(nx, ny));
+                    near.is_none_or(|near| board.mine_at(near) != Some(true))
+                })
+            })
+        })
+        .collect();
+    pick(if zeros.is_empty() { &safe } else { &zeros }, rng)
+}
+
+/// Detector's tile on a started board: a hidden mine, not flagged.
+pub(crate) fn detector_tile(board: &Board, rng: GameRng) -> Option<Pos> {
+    let view = board.view();
+    let mines: Vec<Pos> = positions(board)
+        .filter(|&pos| view.tile(pos) == Some(TileView::Hidden))
+        .filter(|&pos| board.mine_at(pos) == Some(true))
+        .collect();
+    pick(&mines, rng)
+}

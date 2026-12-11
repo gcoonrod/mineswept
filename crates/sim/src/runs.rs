@@ -3,10 +3,10 @@
 
 use std::fmt;
 
-use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng};
+use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng, TileView};
 use mineswept_run::{
-    FLOOR_COUNT, MAP_WIDTH, MapPos, RoomKind, Run, RunAction, RunEvent, RunRejection, RunStatus,
-    RunView, ShopItem, elite_chances,
+    FLOOR_COUNT, MAP_WIDTH, MapPos, Relic, RoomKind, Run, RunAction, RunEvent, RunRejection,
+    RunStatus, RunView, ShopItem, elite_chances,
 };
 use mineswept_solver::{HintKind, hint};
 
@@ -175,17 +175,55 @@ pub struct RunRecord {
     pub hints_bought: u32,
     /// Healings bought in shops.
     pub heals_bought: u32,
+    /// Relics gained, from offers and shops.
+    pub relics: u32,
+}
+
+/// The order simulated runs prefer relics in: those that save health
+/// first, then those that inform, then gold and charges.
+pub const RELIC_PREFERENCE: [Relic; 8] = [
+    Relic::Heart,
+    Relic::Charm,
+    Relic::Lantern,
+    Relic::Detector,
+    Relic::Spyglass,
+    Relic::Compass,
+    Relic::Purse,
+    Relic::Satchel,
+];
+
+/// The relic a simulated run takes from `offer`: the first in
+/// [`RELIC_PREFERENCE`].
+fn preferred(offer: &[Relic]) -> Option<Relic> {
+    RELIC_PREFERENCE
+        .into_iter()
+        .find(|relic| offer.contains(relic))
 }
 
 /// What the agent buys next in an open shop, given whether it may buy each
-/// item now: healing first, then hint charges when `hints` is on.
+/// item now: healing first, then the relic, then hint charges when `hints`
+/// is on.
 fn next_purchase(can_buy: impl Fn(ShopItem) -> bool, hints: bool) -> Option<ShopItem> {
     if can_buy(ShopItem::Heal) {
         Some(ShopItem::Heal)
+    } else if can_buy(ShopItem::Relic) {
+        Some(ShopItem::Relic)
     } else if hints && can_buy(ShopItem::Hint) {
         Some(ShopItem::Hint)
     } else {
         None
+    }
+}
+
+/// The board action to play for an agent's `action`. Agents may choose to
+/// reveal a tile Detector flagged, which the board refuses: the flag is
+/// removed first, and the agent asks again on its next move.
+fn unflag_first(run: &Run, action: Action) -> Action {
+    match action {
+        Action::Reveal(pos) if run.view().board().tile(pos) == Some(TileView::Flagged) => {
+            Action::ToggleFlag(pos)
+        }
+        _ => action,
     }
 }
 
@@ -232,6 +270,7 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
         gold_spent: 0,
         hints_bought: 0,
         heals_bought: 0,
+        relics: 0,
     };
     record.outcome = loop {
         match run.view().status() {
@@ -241,9 +280,13 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
         }
         let action = if run.view().board().status() == BoardStatus::Won {
             let view = run.view();
-            match next_purchase(|item| view.can_buy(item).is_ok(), hints) {
-                Some(item) => RunAction::Buy(item),
-                None => RunAction::Enter(policy.choose(&view)),
+            if let Some(relic) = view.offer().and_then(preferred) {
+                RunAction::TakeRelic(relic)
+            } else {
+                match next_purchase(|item| view.can_buy(item).is_ok(), hints) {
+                    Some(item) => RunAction::Buy(item),
+                    None => RunAction::Enter(policy.choose(&view)),
+                }
             }
         } else {
             if room_actions >= action_limit(board_config(&run)) {
@@ -268,7 +311,7 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
                 })
             } else {
                 record.guesses += u32::from(mv.guess);
-                RunAction::Board(mv.action)
+                RunAction::Board(unflag_first(&run, mv.action))
             }
         };
         record.actions.push(action);
@@ -292,8 +335,10 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
                     match item {
                         ShopItem::Hint => record.hints_bought += 1,
                         ShopItem::Heal => record.heals_bought += 1,
+                        ShopItem::Relic => {}
                     }
                 }
+                RunEvent::RelicTaken { .. } => record.relics += 1,
                 _ => {}
             }
         }
@@ -342,6 +387,8 @@ pub struct RunBatchReport {
     pub hints_bought: u64,
     /// Healings bought, summed over all runs.
     pub heals_bought: u64,
+    /// Relics gained over all runs.
+    pub relics: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
 }
@@ -421,6 +468,12 @@ impl RunBatchReport {
         per(self.heals_bought, self.runs)
     }
 
+    /// Relics gained per run.
+    #[must_use]
+    pub fn mean_relics(&self) -> f64 {
+        per(self.relics, self.runs)
+    }
+
     /// The share of runs that ended (lost or abandoned) before `floor`,
     /// 0-based: those that never cleared a room on it.
     #[must_use]
@@ -461,6 +514,7 @@ pub fn run_runs(
         gold_spent: 0,
         hints_bought: 0,
         heals_bought: 0,
+        relics: 0,
         first_losses: Vec::new(),
     };
     for _ in 0..runs {
@@ -471,6 +525,7 @@ pub fn run_runs(
         report.gold_spent += u64::from(record.gold_spent);
         report.hints_bought += u64::from(record.hints_bought);
         report.heals_bought += u64::from(record.heals_bought);
+        report.relics += u64::from(record.relics);
         report.mines_hit += u64::from(record.mines_hit);
         report.elites += u64::from(record.elites);
         report.guesses += u64::from(record.guesses);
@@ -560,6 +615,7 @@ impl fmt::Display for RunBatchReport {
             "healing bought per run   {:>5.2}",
             self.mean_heals_bought()
         )?;
+        writeln!(f, "relics gained per run    {:>5.2}", self.mean_relics())?;
         if !self.first_losses.is_empty() {
             let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
             writeln!(f, "first losses (run seeds): {}", seeds.join(", "))?;
@@ -570,7 +626,8 @@ impl fmt::Display for RunBatchReport {
 
 #[cfg(test)]
 mod tests {
-    use mineswept_run::{MAX_HEALTH, STARTING_HINTS, Stock};
+    use mineswept_run::relics::SATCHEL_HINTS;
+    use mineswept_run::{BASE_MAX_HEALTH, STARTING_HINTS, Stock};
 
     use super::*;
 
@@ -607,7 +664,7 @@ mod tests {
     fn shop_model(health: u8, gold: u32, stock: Stock) -> impl Fn(ShopItem) -> bool {
         move |item| {
             stock.left(item) > 0
-                && !(item == ShopItem::Heal && health >= MAX_HEALTH)
+                && !(item == ShopItem::Heal && health >= BASE_MAX_HEALTH)
                 && gold >= item.price()
         }
     }
@@ -625,6 +682,7 @@ mod tests {
                     stock.heals -= 1;
                     health += 1;
                 }
+                ShopItem::Relic => stock.relics -= 1,
             }
         }
         assert_eq!(bought, [ShopItem::Heal, ShopItem::Hint]);
@@ -654,6 +712,7 @@ mod tests {
                 };
                 assert_eq!(bought(ShopItem::Heal), record.heals_bought as usize);
                 assert_eq!(bought(ShopItem::Hint), record.hints_bought as usize);
+                assert_eq!(run.view().relics().len(), record.relics as usize);
                 if !hints {
                     assert_eq!(record.hints_bought, 0);
                 }
@@ -665,6 +724,59 @@ mod tests {
     }
 
     #[test]
+    fn the_preferred_relic_is_taken() {
+        assert_eq!(
+            preferred(&[Relic::Satchel, Relic::Detector, Relic::Purse]),
+            Some(Relic::Detector)
+        );
+        assert_eq!(preferred(&[]), None);
+        let mut taken = 0;
+        for seed in 0..40 {
+            let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, false);
+            // Replay step by step, checking each take against its offer.
+            let mut run = Run::new(seed);
+            for &action in &record.actions {
+                if let RunAction::TakeRelic(relic) = action {
+                    assert_eq!(run.view().offer().and_then(preferred), Some(relic));
+                    taken += 1;
+                }
+                let _ = run.apply(action);
+            }
+        }
+        assert!(taken > 0);
+    }
+
+    #[test]
+    fn the_relic_before_charges() {
+        let stock = Stock::with_relic(Some(Relic::Compass));
+        assert_eq!(
+            next_purchase(shop_model(3, 65, stock), true),
+            Some(ShopItem::Relic)
+        );
+        // 15 gold left: one charge.
+        let stock = Stock { relics: 0, ..stock };
+        assert_eq!(
+            next_purchase(shop_model(3, 15, stock), true),
+            Some(ShopItem::Hint)
+        );
+        // Hurt with 65 gold: healing comes first, then 40 gold buys no relic.
+        assert_eq!(
+            next_purchase(
+                shop_model(2, 65, Stock::with_relic(Some(Relic::Heart))),
+                true
+            ),
+            Some(ShopItem::Heal)
+        );
+        assert_eq!(
+            next_purchase(
+                shop_model(3, 40, Stock::with_relic(Some(Relic::Heart))),
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn hints_replace_guesses() {
         let mut spent = 0;
         for seed in 0..30 {
@@ -672,7 +784,11 @@ mod tests {
             assert_eq!(without.hints_used, 0);
             assert!(!without.actions.contains(&RunAction::Hint));
             let (run, _) = Run::replay(seed, &without.actions).unwrap();
-            assert_eq!(run.view().hint_charges(), STARTING_HINTS);
+            let satchel = u8::from(run.view().relics().contains(&Relic::Satchel));
+            assert_eq!(
+                run.view().hint_charges(),
+                STARTING_HINTS + satchel * SATCHEL_HINTS
+            );
 
             let with = play_run(seed, AgentKind::Rules, PathKind::Random, true);
             assert_eq!(

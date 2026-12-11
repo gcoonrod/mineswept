@@ -1,7 +1,7 @@
 //! Counters and the end banners, built with `bevy_ui`.
 
 use bevy::prelude::*;
-use mineswept_run::{MapTile, RoomKind, RunView, STARTING_HEALTH};
+use mineswept_run::{MapTile, Relic, RoomKind, RunView};
 
 use crate::game::Game;
 use crate::hint::{Hints, hint_text};
@@ -33,19 +33,23 @@ fn spawn_counters(mut commands: Commands) {
 
 /// The run's part of the HUD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunLine {
+pub struct RunLine<'a> {
     /// The current floor, 1-based.
     pub floor: usize,
     pub floors: usize,
     pub health: u8,
+    /// The most health the run can have.
+    pub max_health: u8,
     pub gold: u32,
     /// Hint charges left.
     pub hints: u8,
     pub elite: bool,
+    /// The relics owned, in the order taken.
+    pub relics: &'a [Relic],
 }
 
-impl RunLine {
-    pub fn of(run: RunView<'_>) -> Self {
+impl<'a> RunLine<'a> {
+    pub fn of(run: RunView<'a>) -> Self {
         let elite = matches!(
             run.map().tile(run.position()),
             MapTile::Entered {
@@ -57,9 +61,11 @@ impl RunLine {
             floor: run.floor() + 1,
             floors: run.floor_count(),
             health: run.health(),
+            max_health: run.max_health(),
             gold: run.gold(),
             hints: run.hint_charges(),
             elite,
+            relics: run.relics(),
         }
     }
 }
@@ -70,10 +76,11 @@ impl RunLine {
 ///   and the run's seed, then `Elite` in an elite room.
 /// - On the map: the cleared floor, health, gold, hint charges and seed, and
 ///   on a second line where to go next.
+/// - In a run with relics, a last line lists them.
 /// - On a single board: mines, flags, hints used (`hints`), seed and the
 ///   game's state.
 pub fn hud_text(
-    run: Option<RunLine>,
+    run: Option<RunLine<'_>>,
     state: AppState,
     mines: u32,
     flags: u32,
@@ -88,19 +95,26 @@ pub fn hud_text(
         return format!("Mines {mines}   Flags {flags}   Hints {hints}   Seed {seed}   ({status})");
     };
     let (floor, floors, health, gold) = (run.floor, run.floors, run.health, run.gold);
-    let charges = run.hints;
-    if state == AppState::Map {
-        return format!(
-            "Floor {floor}/{floors} cleared   Health {health}/{STARTING_HEALTH}   Gold {gold}   Hints {charges}   Seed {seed}\n\
+    let (charges, max) = (run.hints, run.max_health);
+    let mut text = if state == AppState::Map {
+        format!(
+            "Floor {floor}/{floors} cleared   Health {health}/{max}   Gold {gold}   Hints {charges}   Seed {seed}\n\
              Choose a room on floor {}",
             floor + 1
+        )
+    } else {
+        let mut text = format!(
+            "Floor {floor}/{floors}   Health {health}/{max}   Gold {gold}   Mines {mines}   Flags {flags}   Hints {charges}   Seed {seed}"
         );
-    }
-    let mut text = format!(
-        "Floor {floor}/{floors}   Health {health}/{STARTING_HEALTH}   Gold {gold}   Mines {mines}   Flags {flags}   Hints {charges}   Seed {seed}"
-    );
-    if run.elite {
-        text.push_str("   Elite");
+        if run.elite {
+            text.push_str("   Elite");
+        }
+        text
+    };
+    if !run.relics.is_empty() {
+        let names: Vec<&str> = run.relics.iter().map(|relic| relic.name()).collect();
+        text.push_str("\nRelics: ");
+        text.push_str(&names.join(", "));
     }
     text
 }
@@ -165,9 +179,11 @@ mod tests {
         floor: 2,
         floors: 6,
         health: 2,
+        max_health: 3,
         gold: 30,
         hints: 1,
         elite: false,
+        relics: &[],
     };
 
     #[test]
@@ -192,6 +208,23 @@ mod tests {
         assert_eq!(
             hud_text(Some(ROOM), AppState::Map, 12, 3, 9, 42),
             "Floor 2/6 cleared   Health 2/3   Gold 30   Hints 1   Seed 42\nChoose a room on floor 3"
+        );
+    }
+
+    #[test]
+    fn relics_and_maximum_health() {
+        let line = RunLine {
+            health: 4,
+            max_health: 4,
+            relics: &[Relic::Heart, Relic::Lantern],
+            ..ROOM
+        };
+        assert_eq!(
+            hud_text(Some(line), AppState::Playing, 12, 3, 9, 42),
+            "Floor 2/6   Health 4/4   Gold 30   Mines 12   Flags 3   Hints 1   Seed 42\nRelics: Heart, Lantern"
+        );
+        assert!(
+            hud_text(Some(line), AppState::Map, 12, 3, 9, 42).ends_with("\nRelics: Heart, Lantern")
         );
     }
 
