@@ -92,4 +92,6 @@
   - Developer tools (`take:`, `buy:relic`, dump lines);
   - the Simulated runs table and sample.
 - [x] 6.2 Run `scripts/ci.sh`, and play a scripted run to the end that takes a relic.
-- [ ] 6.3 Push `feature/relics` and open a pull request into `develop`. Verify that all three CI jobs pass.
+- [x] 6.3 Push `feature/relics` and open a pull request into `develop`. Verify that all three CI jobs pass.
+
+  PR #16: on 1a8733e, fmt and clippy, test and web build passed, and Greptile passed with two P2 comments. Both were fixed in c201379: the HUD keeps 88 pixels for three lines, and the simulator no longer counts removing a Detector flag as a guess (the measurements are unchanged). On c201379, all three jobs passed again.
