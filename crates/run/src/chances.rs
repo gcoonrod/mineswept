@@ -226,12 +226,25 @@ pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
 #[expect(clippy::float_cmp, reason = "certain chances are exactly 0 or 1")]
 mod tests {
     use super::*;
-    use crate::{Map, Run};
+    use crate::{Map, Relic, Run};
 
     /// Brute force: every map of floors 1 to `top`, weighted, kept if it
     /// agrees with `map` on the rooms in `path`; the share of weight with an
     /// elite in each column of floor `top`.
-    fn counted(map: &Map, path: &[MapPos]) -> Vec<f64> {
+    /// The map rules relics change: whether rooms scout both sides
+    /// (Spyglass), and shop sight in floors (Compass).
+    #[derive(Debug, Clone, Copy)]
+    struct MapRules {
+        both_sides: bool,
+        sight_floors: usize,
+    }
+
+    const PLAIN: MapRules = MapRules {
+        both_sides: false,
+        sight_floors: 2,
+    };
+
+    fn counted(map: &Map, path: &[MapPos], rules: MapRules) -> Vec<f64> {
         let top = path.last().unwrap().floor + 1;
         let mut seen: Vec<Seen> = path
             .iter()
@@ -241,15 +254,26 @@ mod tests {
                 danger: map.danger(pos),
             })
             .collect();
-        // Each room entered scouts one neighbour: its number, not its kind.
+        // Each room entered scouts one neighbour, or both with Spyglass:
+        // its number, not its kind.
         for &pos in path {
-            let scouted = map.scouted(pos);
-            if !path.contains(&scouted) {
-                seen.push(Seen {
-                    pos: scouted,
-                    elite: None,
-                    danger: map.danger(scouted),
-                });
+            let mut scouted = vec![map.scouted(pos)];
+            if rules.both_sides {
+                scouted = [pos.column.checked_sub(1), Some(pos.column + 1)]
+                    .into_iter()
+                    .flatten()
+                    .map(|column| MapPos::new(pos.floor, column))
+                    .filter(|n| n.on_map())
+                    .collect();
+            }
+            for scouted in scouted {
+                if !path.contains(&scouted) {
+                    seen.push(Seen {
+                        pos: scouted,
+                        elite: None,
+                        danger: map.danger(scouted),
+                    });
+                }
             }
         }
         let mut combos: Vec<(Vec<Layout>, u64)> = vec![(vec![0], 1)];
@@ -270,7 +294,7 @@ mod tests {
             has_shop(floor)
                 && path.iter().any(|room| {
                     room.floor < floor
-                        && floor <= room.floor + 2
+                        && floor <= room.floor + rules.sight_floors
                         && room.column.abs_diff(column) <= 2
                 })
         };
@@ -383,6 +407,10 @@ mod tests {
             let map = Map::generate(seed);
             let mut rng = mineswept_core::GameRng::new(seed);
             let mut run = Run::new(seed);
+            // Odd seeds see the map through Spyglass and Compass.
+            if seed % 2 == 1 {
+                run.relics = vec![Relic::Spyglass, Relic::Compass];
+            }
             while run.view().map().reachable().next().is_some() {
                 let current = run.view().map().current();
                 let chances = elite_chances(run.view().map());
@@ -456,7 +484,10 @@ mod tests {
     fn known_shops_have_chance_0() {
         let mut found = 0;
         for seed in 0..200 {
-            let run = Run::new(seed);
+            let mut run = Run::new(seed);
+            if seed % 2 == 1 {
+                run.relics = vec![Relic::Spyglass, Relic::Compass];
+            }
             let map = run.view().map();
             let chances = elite_chances(map);
             for (column, &chance) in chances.iter().enumerate() {
@@ -479,18 +510,28 @@ mod tests {
     #[test]
     fn matches_counting() {
         let paths: [&[usize]; 6] = [&[], &[1], &[3, 4], &[2, 1, 0], &[1, 0, 0], &[3, 4, 4]];
+        let with_relics = MapRules {
+            both_sides: true,
+            sight_floors: 3,
+        };
         for seed in 0..40 {
             let map = Map::generate(seed);
             for columns in paths {
-                let run = walked(seed, columns);
-                let path: Vec<MapPos> = run.path.clone();
-                let exact = elite_chances(run.view().map());
-                let reference = counted(&map, &path);
-                for (a, b) in exact.iter().zip(&reference) {
-                    assert!(
-                        (a - b).abs() < 1e-12,
-                        "seed {seed} {columns:?}: {exact:?} vs {reference:?}"
-                    );
+                for (relics, rules) in [
+                    (vec![], PLAIN),
+                    (vec![Relic::Spyglass, Relic::Compass], with_relics),
+                ] {
+                    let mut run = walked(seed, columns);
+                    run.relics = relics;
+                    let path: Vec<MapPos> = run.path.clone();
+                    let exact = elite_chances(run.view().map());
+                    let reference = counted(&map, &path, rules);
+                    for (a, b) in exact.iter().zip(&reference) {
+                        assert!(
+                            (a - b).abs() < 1e-12,
+                            "seed {seed} {columns:?} {rules:?}: {exact:?} vs {reference:?}"
+                        );
+                    }
                 }
             }
         }

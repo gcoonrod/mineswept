@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 use mineswept_core::{Action, Board, BoardConfig, BoardView};
-use mineswept_run::{Run, RunAction, RunEvent, RunRejection, RunView, ShopItem};
+use mineswept_run::{Relic, Run, RunAction, RunEvent, RunRejection, RunView, ShopItem};
 
 /// A run, or a single board.
 #[derive(Debug, Clone)]
@@ -92,6 +92,20 @@ impl Game {
                 .apply(RunAction::Buy(item))
                 .map_err(|rejection| format!("{rejection:?}")),
             Play::Board(_) => Err("a single board has no shops".into()),
+        }
+    }
+
+    /// Takes `relic` from the run's open offer.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it, or that a single board has no relics.
+    pub fn take_relic(&mut self, relic: Relic) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::TakeRelic(relic))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(_) => Err("a single board has no relics".into()),
         }
     }
 

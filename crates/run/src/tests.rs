@@ -69,7 +69,14 @@ fn next_actions(run: &Run) -> Vec<RunAction> {
         .map(reveal)
         .collect();
     if safe.is_empty() {
-        vec![reveal(analysis.recommend().unwrap().pos)]
+        // The solver counts flags as covered, so it may pick a flagged tile
+        // (Detector's): unflag it first.
+        let next = analysis.recommend().unwrap().pos;
+        if run.view().board().tile(next) == Some(TileView::Flagged) {
+            vec![RunAction::Board(Action::ToggleFlag(next))]
+        } else {
+            vec![reveal(next)]
+        }
     } else {
         safe
     }
@@ -443,13 +450,18 @@ fn clearing_rooms_earns_gold() {
     run.apply(RunAction::Enter(2)).unwrap();
     assert_eq!(run.map.kind(MapPos::new(1, 2)), RoomKind::Elite);
     let (_, events) = clear_room(&mut run);
+    // The elite's gold comes before its relic offer.
     assert_eq!(
-        events.last(),
-        Some(&RunEvent::GoldEarned {
+        events[events.len() - 2],
+        RunEvent::GoldEarned {
             amount: 25,
             total: 35
-        })
+        }
     );
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RelicsOffered { .. })
+    ));
     assert_eq!(run.view().gold(), 35);
 }
 
@@ -990,7 +1002,7 @@ mod shops {
 
     /// A run on floor 2 in a shop room with its board won, and the run
     /// before that board was played. Plenty of health.
-    fn at_open_shop() -> (Run, Run) {
+    pub(super) fn at_open_shop() -> (Run, Run) {
         for seed in 0.. {
             let mut run = Run::new(seed);
             run.health = u8::MAX;
@@ -1021,11 +1033,16 @@ mod shops {
                     amount: ROOM_GOLD,
                     total: before.gold
                 },
-                RunEvent::ShopOpened { stock: Stock::FULL },
+                RunEvent::ShopOpened {
+                    stock: run.view().shop().unwrap()
+                },
             ]
         );
-        assert_eq!(Stock::FULL, Stock { hints: 2, heals: 1 });
-        assert_eq!(run.view().shop(), Some(Stock::FULL));
+        let full = Stock::FULL;
+        assert_eq!((full.hints, full.heals, full.relics), (2, 1, 0));
+        let stock = run.view().shop().unwrap();
+        assert_eq!((stock.hints, stock.heals), (2, 1));
+        assert_eq!(stock.relics, u8::from(stock.relic.is_some()));
     }
 
     #[test]
@@ -1033,17 +1050,18 @@ mod shops {
         let (mut run, _) = at_open_shop();
         run.gold = 30;
         run.hint_charges = 1;
+        let opened = run.view().shop().unwrap();
         let events = run.apply(RunAction::Buy(ShopItem::Hint)).unwrap();
         assert_eq!(
             events,
             [RunEvent::Bought {
                 item: ShopItem::Hint,
                 gold: 15,
-                stock: Stock { hints: 1, heals: 1 }
+                stock: Stock { hints: 1, ..opened }
             }]
         );
         assert_eq!((run.view().gold(), run.view().hint_charges()), (15, 2));
-        assert_eq!(run.view().shop(), Some(Stock { hints: 1, heals: 1 }));
+        assert_eq!(run.view().shop(), Some(Stock { hints: 1, ..opened }));
     }
 
     #[test]
@@ -1115,7 +1133,8 @@ mod shops {
         if run.apply(RunAction::Enter(column)).is_ok() {
             run.health = u8::MAX;
             clear_room(&mut run);
-            assert_eq!(run.view().shop(), Some(Stock::FULL));
+            let stock = run.view().shop().unwrap();
+            assert_eq!((stock.hints, stock.heals), (2, 1));
         }
     }
 
@@ -1159,5 +1178,496 @@ mod shops {
             assert_eq!(replayed, run, "seed {seed}");
         }
         assert!(bought > 0);
+    }
+}
+
+/// Relics: offers, taking, and each relic's effect.
+mod relic_effects {
+    use mineswept_core::{BoardConfig, MineHits};
+
+    use super::*;
+    use crate::relics::{self, Draw};
+
+    /// A run whose current room is an elite on floor 2 with its board won,
+    /// its offer open. Plenty of health.
+    fn at_offer() -> Run {
+        for seed in 0.. {
+            let mut run = Run::new(seed);
+            run.health = 100;
+            let Some(column) =
+                (1..=3).find(|&c| run.map.kind(MapPos::new(1, c)) == RoomKind::Elite)
+            else {
+                continue;
+            };
+            clear_room(&mut run);
+            run.apply(RunAction::Enter(column)).unwrap();
+            clear_room(&mut run);
+            return run;
+        }
+        unreachable!()
+    }
+
+    fn refused(run: &mut Run, action: RunAction, rejection: RunRejection) {
+        let before = run.clone();
+        assert_eq!(run.apply(action), Err(rejection));
+        assert_eq!(*run, before);
+    }
+
+    #[test]
+    fn an_elite_offers_three_relics() {
+        let run = at_offer();
+        let offer = run.view().offer().unwrap();
+        assert_eq!(offer.len(), OFFER_SIZE);
+        assert!(
+            offer
+                .iter()
+                .all(|r| offer.iter().filter(|&o| o == r).count() == 1)
+        );
+        let room = run.view().position();
+        assert_eq!(offer, relics::offer(run.seed, room, &[]));
+        // Different rooms and seeds draw differently.
+        let other = relics::offer(run.seed + 1, room, &[]);
+        let elsewhere = relics::offer(run.seed, MapPos::new(2, room.column), &[]);
+        assert!(other != offer || elsewhere != offer);
+    }
+
+    #[test]
+    fn taking_and_refusals() {
+        let mut run = at_offer();
+        let offer = run.view().offer().unwrap().to_vec();
+        let missing = Relic::ALL.into_iter().find(|r| !offer.contains(r)).unwrap();
+        refused(
+            &mut run,
+            RunAction::TakeRelic(missing),
+            RunRejection::NotOffered,
+        );
+        let events = run.apply(RunAction::TakeRelic(offer[1])).unwrap();
+        assert_eq!(events, [RunEvent::RelicTaken { relic: offer[1] }]);
+        assert_eq!(run.view().relics(), [offer[1]]);
+        assert_eq!(run.view().offer(), None);
+        refused(
+            &mut run,
+            RunAction::TakeRelic(offer[0]),
+            RunRejection::NoOffer,
+        );
+        // No offer in an ordinary room.
+        let mut first = cleared_first_room(3);
+        refused(
+            &mut first,
+            RunAction::TakeRelic(Relic::Heart),
+            RunRejection::NoOffer,
+        );
+    }
+
+    #[test]
+    fn moving_on_closes_the_offer() {
+        let mut run = at_offer();
+        let column = run.view().map().reachable().next().unwrap().column;
+        run.apply(RunAction::Enter(column)).unwrap();
+        assert_eq!(run.view().offer(), None);
+        assert_eq!(run.view().relics(), []);
+    }
+
+    #[test]
+    fn offers_shrink_as_relics_run_out() {
+        let room = MapPos::new(1, 2);
+        let six = &Relic::ALL[..6];
+        let offer = relics::offer(5, room, six);
+        assert_eq!(offer.len(), 2);
+        assert!(offer.iter().all(|r| !six.contains(r)));
+        assert_eq!(relics::offer(5, room, &Relic::ALL), Vec::new());
+        // With every relic owned, an elite offers nothing.
+        let mut run = Run::new(0);
+        run.health = 100;
+        run.relics = Relic::ALL.to_vec();
+        run.relics
+            .retain(|&r| r != Relic::Heart && r != Relic::Lantern && r != Relic::Detector);
+        run.relics
+            .extend([Relic::Heart, Relic::Lantern, Relic::Detector]);
+        clear_room(&mut run);
+        run.apply(RunAction::Enter(2)).unwrap();
+        assert_eq!(run.map.kind(MapPos::new(1, 2)), RoomKind::Elite);
+        let (_, events) = clear_room(&mut run);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RunEvent::RelicsOffered { .. }))
+        );
+        assert_eq!(run.view().offer(), None);
+    }
+
+    #[test]
+    fn a_winning_elite_offers_nothing() {
+        let mut checked = 0;
+        for seed in 0..20 {
+            let mut run = Run::new(seed);
+            run.health = 100;
+            let Some(column) = (0..MAP_WIDTH)
+                .find(|&c| run.map.kind(MapPos::new(FLOOR_COUNT - 1, c)) == RoomKind::Elite)
+            else {
+                continue;
+            };
+            let room = MapPos::new(FLOOR_COUNT - 1, column);
+            run.path.push(room);
+            run.board = room_board(run.seed, &run.map, room);
+            let (_, events) = clear_room(&mut run);
+            assert_eq!(events.last(), Some(&RunEvent::RunWon));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, RunEvent::RelicsOffered { .. }))
+            );
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn heart() {
+        let (mut run, _) = shops::at_open_shop();
+        run.health = 2;
+        assert_eq!(
+            run.take_relic(Relic::Heart),
+            RunEvent::RelicTaken {
+                relic: Relic::Heart
+            }
+        );
+        assert_eq!((run.view().health(), run.view().max_health()), (3, 4));
+        run.health = 4;
+        run.gold = 100;
+        refused(
+            &mut run,
+            RunAction::Buy(ShopItem::Heal),
+            RunRejection::FullHealth,
+        );
+        run.health = 3;
+        run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
+        assert_eq!(run.view().health(), 4);
+    }
+
+    #[test]
+    fn purse() {
+        // Seed 0: the start, then the elite above it.
+        let mut run = Run::new(0);
+        run.health = 100;
+        run.relics = vec![Relic::Purse];
+        let (_, events) = clear_room(&mut run);
+        assert!(events.contains(&RunEvent::GoldEarned {
+            amount: 15,
+            total: 15
+        }));
+        run.apply(RunAction::Enter(2)).unwrap();
+        let (_, events) = clear_room(&mut run);
+        assert!(events.contains(&RunEvent::GoldEarned {
+            amount: 30,
+            total: 45
+        }));
+    }
+
+    #[test]
+    fn satchel() {
+        let mut run = Run::new(1);
+        run.hint_charges = 1;
+        run.take_relic(Relic::Satchel);
+        assert_eq!(run.view().hint_charges(), 3);
+    }
+
+    /// Reveals hidden mines on the current board, returning the events of
+    /// each reveal.
+    fn hit_mines(run: &mut Run, count: usize) -> Vec<Vec<RunEvent>> {
+        let mines: Vec<Pos> = hidden(run)
+            .into_iter()
+            .filter(|&at| is_mine(run, at))
+            .take(count)
+            .collect();
+        mines
+            .into_iter()
+            .map(|at| run.apply(reveal(at)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn charm() {
+        let (mut run, _) = started_with_mine(4);
+        run.relics = vec![Relic::Charm];
+        let health = run.view().health();
+        let hits = hit_mines(&mut run, 2);
+        assert!(hits[0].contains(&RunEvent::RelicUsed {
+            relic: Relic::Charm
+        }));
+        assert!(
+            !hits[0]
+                .iter()
+                .any(|e| matches!(e, RunEvent::HealthLost { .. }))
+        );
+        assert!(hits[1].contains(&RunEvent::HealthLost { health: health - 1 }));
+        // The next board absorbs one again.
+        run.health = 100;
+        clear_room(&mut run);
+        let column = run.view().map().reachable().next().unwrap().column;
+        run.apply(RunAction::Enter(column)).unwrap();
+        run.apply(reveal(centre(&run))).unwrap();
+        let hits = hit_mines(&mut run, 1);
+        assert!(hits[0].contains(&RunEvent::RelicUsed {
+            relic: Relic::Charm
+        }));
+        assert_eq!(run.view().health(), 100);
+    }
+
+    /// For each seed: the run with `owned`, and the same first reveal on a
+    /// run without relics.
+    fn first_reveals(seed: u64, owned: &[Relic]) -> (Run, Vec<RunEvent>, Run) {
+        let mut plain = Run::new(seed);
+        plain.apply(reveal(centre(&plain))).unwrap();
+        let mut run = Run::new(seed);
+        run.relics = owned.to_vec();
+        let events = run.apply(reveal(centre(&run))).unwrap();
+        (run, events, plain)
+    }
+
+    #[test]
+    fn lantern() {
+        for seed in 0..30 {
+            let (run, events, plain) = first_reveals(seed, &[Relic::Lantern]);
+            let room = run.view().position();
+            let tile =
+                relics::lantern_tile(&plain.board, relics::draw_rng(seed, room, Draw::Lantern))
+                    .unwrap();
+            assert_eq!(plain.board.mine_at(tile), Some(false));
+            assert_eq!(plain.view().board().tile(tile), Some(TileView::Hidden));
+            assert!(matches!(
+                run.view().board().tile(tile),
+                Some(TileView::Revealed(_))
+            ));
+            // A tile with no mines around it, when the board has one hidden.
+            let zero_hidden = hidden(&plain)
+                .into_iter()
+                .any(|at| !is_mine(&plain, at) && plain_value(&plain, at) == 0);
+            if zero_hidden {
+                assert_eq!(plain_value(&plain, tile), 0, "seed {seed}");
+            }
+            let used = events.iter().position(|e| {
+                *e == RunEvent::RelicUsed {
+                    relic: Relic::Lantern,
+                }
+            });
+            let used = used.expect("Lantern acts");
+            assert!(matches!(
+                events[used + 1],
+                RunEvent::Board(GameEvent::TileRevealed { .. })
+            ));
+        }
+    }
+
+    /// How many mines are around `at`, from the owner's query.
+    fn plain_value(run: &Run, at: Pos) -> usize {
+        let (x, y) = (i32::from(at.x), i32::from(at.y));
+        (-1..=1)
+            .flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+            .filter(|&(nx, ny)| (nx, ny) != (x, y))
+            .filter_map(|(nx, ny)| Some(Pos::new(u16::try_from(nx).ok()?, u16::try_from(ny).ok()?)))
+            .filter(|&near| run.board.mine_at(near) == Some(true))
+            .count()
+    }
+
+    #[test]
+    fn detector() {
+        for seed in 0..30 {
+            let (run, events, plain) = first_reveals(seed, &[Relic::Detector]);
+            let room = run.view().position();
+            let tile =
+                relics::detector_tile(&plain.board, relics::draw_rng(seed, room, Draw::Detector))
+                    .unwrap();
+            assert_eq!(plain.board.mine_at(tile), Some(true));
+            assert_eq!(run.view().board().tile(tile), Some(TileView::Flagged));
+            assert!(events.contains(&RunEvent::RelicUsed {
+                relic: Relic::Detector
+            }));
+        }
+    }
+
+    #[test]
+    fn setup_only_on_the_first_reveal_in_order() {
+        let (mut run, events, _) = first_reveals(6, &[Relic::Lantern, Relic::Detector]);
+        let at = |relic| {
+            events
+                .iter()
+                .position(|e| *e == RunEvent::RelicUsed { relic })
+                .unwrap()
+        };
+        assert!(at(Relic::Lantern) < at(Relic::Detector));
+        let next = hidden(&run)
+            .into_iter()
+            .find(|&p| !is_mine(&run, p))
+            .unwrap();
+        let events = run.apply(reveal(next)).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RunEvent::RelicUsed { .. }))
+        );
+        // Same seed, same tiles.
+        let (again, _, _) = first_reveals(6, &[Relic::Lantern, Relic::Detector]);
+        assert_eq!(
+            again.board,
+            first_reveals(6, &[Relic::Lantern, Relic::Detector]).0.board
+        );
+    }
+
+    #[test]
+    fn lantern_can_win_a_board() {
+        // Two safe tiles on a 3x3 board: the first reveal takes one, and
+        // Lantern the other.
+        let mut run = Run::new(0);
+        run.relics = vec![Relic::Lantern];
+        run.board = Board::with_mine_hits(BoardConfig::new(3, 3, 7), 1, MineHits::Survive).unwrap();
+        let events = run.apply(reveal(pos(1, 1))).unwrap();
+        assert!(
+            events.contains(&RunEvent::RelicUsed {
+                relic: Relic::Lantern
+            }),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&RunEvent::RoomCleared { room: start() }),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn deeper_shops_stock_relics_more_often() {
+        let mut stocked = [0_u32; FLOOR_COUNT];
+        let seeds: u32 = 4_000;
+        for seed in 0..u64::from(seeds) {
+            let map = Map::generate(seed);
+            for floor in (1..FLOOR_COUNT).filter(|&f| has_shop(f)) {
+                let room = MapPos::new(floor, map.shop(floor).unwrap());
+                let relic = relics::shop_relic(seed, room, &[]);
+                stocked[floor] += u32::from(relic.is_some());
+                // Whether it has one doesn't depend on what is owned.
+                let owned = &Relic::ALL[..7];
+                let other = relics::shop_relic(seed, room, owned);
+                assert_eq!(other.is_some(), relic.is_some());
+                assert!(other.is_none_or(|r| !owned.contains(&r)));
+                assert_eq!(relics::shop_relic(seed, room, &Relic::ALL), None);
+            }
+        }
+        for floor in 1..=4_u32 {
+            let expected = seeds * floor / 5;
+            let count = stocked[floor as usize];
+            assert!(
+                count.abs_diff(expected) * 100 < expected * 10,
+                "floor {floor}: {count}"
+            );
+        }
+    }
+
+    #[test]
+    fn buying_a_relic() {
+        let (mut run, _) = shops::at_open_shop();
+        run.gold = 60;
+        run.shop = Some(Stock::with_relic(Some(Relic::Lantern)));
+        let events = run.apply(RunAction::Buy(ShopItem::Relic)).unwrap();
+        assert_eq!(
+            events,
+            [
+                RunEvent::Bought {
+                    item: ShopItem::Relic,
+                    gold: 10,
+                    stock: Stock {
+                        relics: 0,
+                        ..Stock::with_relic(Some(Relic::Lantern))
+                    }
+                },
+                RunEvent::RelicTaken {
+                    relic: Relic::Lantern
+                },
+            ]
+        );
+        assert_eq!(run.view().relics(), [Relic::Lantern]);
+        run.gold = 100;
+        refused(
+            &mut run,
+            RunAction::Buy(ShopItem::Relic),
+            RunRejection::SoldOut,
+        );
+        run.shop = Some(Stock::with_relic(None));
+        refused(
+            &mut run,
+            RunAction::Buy(ShopItem::Relic),
+            RunRejection::SoldOut,
+        );
+        run.shop = Some(Stock::with_relic(Some(Relic::Heart)));
+        run.gold = RELIC_PRICE - 1;
+        refused(
+            &mut run,
+            RunAction::Buy(ShopItem::Relic),
+            RunRejection::NotEnoughGold,
+        );
+    }
+
+    #[test]
+    fn spyglass_scouts_both_sides() {
+        let mut run = Run::new(9);
+        run.relics = vec![Relic::Spyglass];
+        let map = run.view().map();
+        for column in [1, 3] {
+            assert!(
+                matches!(map.tile(MapPos::new(0, column)), MapTile::Scouted { .. }),
+                "column {column}"
+            );
+        }
+    }
+
+    #[test]
+    fn compass_sees_three_floors() {
+        for seed in 0..20 {
+            let mut run = Run::new(seed);
+            run.relics = vec![Relic::Compass];
+            let known: Vec<usize> = (0..FLOOR_COUNT)
+                .filter(|&f| (0..MAP_WIDTH).any(|c| run.view().map().known_shop(MapPos::new(f, c))))
+                .collect();
+            assert_eq!(known, [1, 2, 3], "seed {seed}");
+        }
+    }
+
+    /// Random runs that take the first relic offered and buy whatever they
+    /// can replay exactly, relics included.
+    #[test]
+    fn runs_with_relics_replay() {
+        let mut taken = 0;
+        for seed in 0..30 {
+            let mut rng = GameRng::new(seed);
+            let mut run = Run::new(seed);
+            run.health = 100;
+            let mut actions = Vec::new();
+            loop {
+                let (played, _) = clear_room(&mut run);
+                actions.extend(played);
+                if run.view().status() != RunStatus::InProgress {
+                    break;
+                }
+                if let Some(&relic) = run.view().offer().and_then(<[Relic]>::first) {
+                    run.apply(RunAction::TakeRelic(relic)).unwrap();
+                    actions.push(RunAction::TakeRelic(relic));
+                }
+                for item in ShopItem::ALL {
+                    if run.apply(RunAction::Buy(item)).is_ok() {
+                        actions.push(RunAction::Buy(item));
+                    }
+                }
+                let enter = random_reachable(&run, &mut rng);
+                run.apply(enter).unwrap();
+                actions.push(enter);
+            }
+            let mut replayed = Run::new(seed);
+            replayed.health = 100;
+            for &action in &actions {
+                replayed.apply(action).unwrap();
+            }
+            assert_eq!(replayed, run, "seed {seed}");
+            taken += run.relics.len();
+        }
+        assert!(taken > 0);
     }
 }

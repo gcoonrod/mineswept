@@ -27,7 +27,7 @@ mod hint;
 mod hud;
 mod input;
 mod map_view;
-mod shop_view;
+mod panel;
 mod view;
 
 use std::time::Duration;
@@ -120,7 +120,7 @@ fn main() -> AppExit {
         input::plugin,
         hud::plugin,
         hint::plugin,
-        shop_view::plugin,
+        panel::plugin,
     ))
     .add_systems(
         Startup,
@@ -136,7 +136,7 @@ fn main() -> AppExit {
             start_new_game,
             apply_actions.run_if(in_state(AppState::Playing)),
             apply_room_choice.run_if(in_state(AppState::Map)),
-            apply_purchases.run_if(in_state(AppState::Map)),
+            apply_panel_choices.run_if(in_state(AppState::Map)),
         )
             .chain(),
     );
@@ -199,16 +199,21 @@ fn apply_actions(
     }
 }
 
-/// Buys the items the player clicks in the shop, and queues the events.
-fn apply_purchases(
-    mut buys: MessageReader<shop_view::BuyItem>,
+/// Buys the items and takes the relics the player clicks in the panel, and
+/// queues the events.
+fn apply_panel_choices(
+    mut choices: MessageReader<panel::ChoosePanelRow>,
     mut game: ResMut<Game>,
     mut queue: ResMut<anim::EventQueue>,
 ) {
-    for shop_view::BuyItem(item) in buys.read() {
-        match game.buy(*item) {
+    for panel::ChoosePanelRow(choice) in choices.read() {
+        let result = match *choice {
+            panel::PanelChoice::Buy(item) => game.buy(item),
+            panel::PanelChoice::Take(relic) => game.take_relic(relic),
+        };
+        match result {
             Ok(events) => queue.push_batch(events),
-            Err(rejection) => info!("refused buying {item:?}: {rejection}"),
+            Err(rejection) => info!("refused {choice:?}: {rejection}"),
         }
     }
 }
