@@ -1535,7 +1535,7 @@ mod relic_effects {
     }
 
     #[test]
-    fn deeper_shops_stock_relics_more_often() {
+    fn shops_stock_relics_at_each_floors_chance() {
         let mut stocked = [0_u32; FLOOR_COUNT];
         let seeds: u32 = 4_000;
         for seed in 0..u64::from(seeds) {
@@ -1552,9 +1552,16 @@ mod relic_effects {
                 assert_eq!(relics::shop_relic(seed, room, &Relic::ALL), None);
             }
         }
-        for floor in 1..=4_u32 {
-            let expected = seeds * floor / 5;
-            let count = stocked[floor as usize];
+        assert_eq!(relics::SHOP_RELIC_CHANCE[0], 0);
+        assert_eq!(relics::SHOP_RELIC_CHANCE[FLOOR_COUNT - 1], 0);
+        for (floor, (&count, &chance)) in stocked
+            .iter()
+            .zip(&relics::SHOP_RELIC_CHANCE)
+            .enumerate()
+            .filter(|&(floor, _)| has_shop(floor))
+        {
+            let expected = u64::from(seeds) * chance / 100;
+            let count = u64::from(count);
             assert!(
                 count.abs_diff(expected) * 100 < expected * 10,
                 "floor {floor}: {count}"

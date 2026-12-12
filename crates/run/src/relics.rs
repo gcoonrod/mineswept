@@ -18,7 +18,7 @@
 
 use mineswept_core::{Board, GameRng, Pos, TileView};
 
-use crate::{MapPos, room_seed};
+use crate::{FLOOR_COUNT, MapPos, room_seed};
 
 /// A relic: a lasting effect on the run, owned at most once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -97,9 +97,11 @@ pub const PURSE_GOLD: u32 = 5;
 pub const SATCHEL_HINTS: u8 = 2;
 /// Shop sight with Compass, in floors.
 pub const COMPASS_SIGHT_FLOORS: usize = 3;
-/// In fifths: a shop on floor index `f` (1 to 4) stocks a relic with chance
-/// `f` fifths, 20% to 80%.
-const SHOP_RELIC_FIFTHS: u64 = 5;
+/// The chance, in percent, that a shop stocks a relic, by floor index.
+/// Floors 1 and 6 have no shops. The same chance on every floor, rather than
+/// one rising with depth, puts more relics where they have floors left to
+/// pay off.
+pub const SHOP_RELIC_CHANCE: [u64; FLOOR_COUNT] = [0, 50, 50, 50, 50, 0];
 
 /// What a draw is for: each has its own stream, so no draw moves another.
 #[derive(Debug, Clone, Copy)]
@@ -147,8 +149,8 @@ pub(crate) fn offer(run_seed: u64, room: MapPos, owned: &[Relic]) -> Vec<Relic> 
 /// first, ignoring what is owned; then which, among the relics not owned.
 pub(crate) fn shop_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
     let mut rng = draw_rng(run_seed, room, Draw::Shop);
-    let floor = u64::try_from(room.floor).unwrap_or(u64::MAX);
-    if rng.below(SHOP_RELIC_FIFTHS) >= floor {
+    let chance = SHOP_RELIC_CHANCE.get(room.floor).copied().unwrap_or(0);
+    if rng.below(100) >= chance {
         return None;
     }
     let left = unowned(owned);
