@@ -30,7 +30,7 @@ While a run is played, the HUD SHALL show the current floor and the number of fl
 
 #### Scenario: Gold and charges
 - **WHEN** the player clears the first room without using a hint
-- **THEN** the HUD shows 10 gold and 2 hint charges
+- **THEN** the HUD shows 18 gold and 2 hint charges
 
 #### Scenario: Relics and maximum health
 - **WHEN** the player owns Heart and Lantern with 4 health
@@ -118,7 +118,7 @@ While a shop is open, the map screen SHALL show a shop panel listing each item, 
 
 #### Scenario: Shop after a board
 - **WHEN** the player wins a shop room's board
-- **THEN** the map screen shows the shop panel with 2 hint charges at 15 gold, 1 healing at 25 gold, and its relic at 50 gold if it has one
+- **THEN** the map screen shows the shop panel with 2 hint charges at 15 gold, 1 healing at 20 gold, and its relic at 30 gold if it has one
 
 #### Scenario: Buying
 - **WHEN** the player with 35 gold clicks the hint charge item
@@ -133,7 +133,7 @@ While a shop is open, the map screen SHALL show a shop panel listing each item, 
 - **THEN** no shop panel is shown
 
 #### Scenario: Buying a relic
-- **WHEN** the player with 50 gold clicks the shop's relic
+- **WHEN** the player with 30 gold clicks the shop's relic
 - **THEN** the HUD shows 0 gold and lists the relic, and the panel shows the relic sold
 
 ### Requirement: Relic offer panel

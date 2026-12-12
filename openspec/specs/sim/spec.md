@@ -188,7 +188,7 @@ Run `i` SHALL use the `i`-th value drawn from the batch's base seed.
 - **THEN** both reports are identical
 
 ### Requirement: Runs subcommand
-The simulator's command SHALL have a `runs` subcommand. It SHALL take a board agent (default `solver`), a path policy (`random` or `cautious`, default `cautious`), a run count (default 1000), a base seed (default 0) and a `--hints` switch, and SHALL print the run statistics. Invalid arguments SHALL print what is wrong and a usage summary, and exit with status 2.
+The simulator's command SHALL have a `runs` subcommand. It SHALL take a board agent (default `solver`), a path policy (`random` or `cautious`, default `cautious`), a run count (default 1000), a base seed (default 0), a `--hints` switch and a `--skip-buy` list of shop items (`hint`, `heal`, `relic`, comma-separated), and SHALL print the run statistics. Invalid arguments SHALL print what is wrong and a usage summary, and exit with status 2.
 
 #### Scenario: Run a batch of runs
 - **WHEN** `runs --agent rules --path random --runs 50 --seed 3` is run
@@ -202,6 +202,14 @@ The simulator's command SHALL have a `runs` subcommand. It SHALL take a board ag
 - **WHEN** `runs --agent rules --hints --runs 50` is run
 - **THEN** the statistics show hints used per run above 0
 
+#### Scenario: Skipping purchases
+- **WHEN** `runs --hints --skip-buy hint,heal --runs 50` is run
+- **THEN** the statistics show no hint charges or healing bought
+
+#### Scenario: Unknown shop item
+- **WHEN** `runs --skip-buy sword` is run
+- **THEN** it reports the unknown shop item and exits with status 2
+
 ### Requirement: Hints in simulated runs
 Simulated runs SHALL have a hint option. With it, whenever the board agent's move would be a guess and the run has a hint charge, the run SHALL spend the charge and play the hint instead: reveal a safe or guessed tile, or unflag a wrong flag. Without it, no charge is spent.
 
@@ -214,11 +222,15 @@ Simulated runs SHALL have a hint option. With it, whenever the board agent's mov
 - **THEN** it ends with all its hint charges
 
 ### Requirement: Shopping in simulated runs
-In a simulated run, whenever a shop opens, the agent SHALL buy healing if it is hurt and can afford it, then the shop's relic if it can afford it, and then, when hints are on, buy hint charges while it can afford them. Cautious paths SHALL treat a known shop as a room with elite chance 0. Purchases SHALL be run actions, so recorded runs replay exactly.
+In a simulated run, whenever a shop opens, the agent SHALL first, when hints are on, buy hint charges while it can afford them, then buy healing if it is hurt and can afford it, then the shop's relic if it can afford it. A run MAY be told to skip items: it SHALL never buy a skipped item. Cautious paths SHALL treat a known shop as a room with elite chance 0. Purchases SHALL be run actions, so recorded runs replay exactly.
 
 #### Scenario: Healing first
-- **WHEN** a simulated run with 2 health and 40 gold reaches an open shop without a relic, with hints on
-- **THEN** it buys healing, then one hint charge, and leaves with 0 gold
+- **WHEN** a simulated run with 2 health and 45 gold reaches an open shop with a relic, with hints off
+- **THEN** it buys healing, and leaves with 25 gold, too little for the relic
+
+#### Scenario: Charges first
+- **WHEN** a simulated run with 2 health and 50 gold reaches an open shop without a relic, with hints on
+- **THEN** it buys two hint charges, then healing, and leaves with 0 gold
 
 #### Scenario: No hints, no charges bought
 - **WHEN** a simulated run reaches an open shop with hints off
@@ -229,8 +241,16 @@ In a simulated run, whenever a shop opens, the agent SHALL buy healing if it is 
 - **THEN** it ends as recorded
 
 #### Scenario: Relic before charges
-- **WHEN** a simulated run at full health with 65 gold reaches an open shop with a relic, with hints on
-- **THEN** it buys the relic, then one hint charge
+- **WHEN** a simulated run at full health with 65 gold reaches an open shop with a relic, with hints off
+- **THEN** it buys the relic
+
+#### Scenario: Charges before the relic
+- **WHEN** a simulated run at full health with 60 gold reaches an open shop with a relic, with hints on
+- **THEN** it buys two hint charges, then the relic
+
+#### Scenario: Skipping an item
+- **WHEN** a simulated run told to skip healing reaches an open shop with 2 health and 40 gold, with hints on
+- **THEN** it buys two hint charges and no healing
 
 ### Requirement: Relics in simulated runs
 In a simulated run, whenever relics are offered, the agent SHALL take the first of them in a fixed preference order. Taking SHALL be a run action, so recorded runs replay exactly.
@@ -242,3 +262,33 @@ In a simulated run, whenever relics are offered, the agent SHALL take the first 
 #### Scenario: Records replay
 - **WHEN** a simulated run that took and bought relics is replayed from its seed and actions
 - **THEN** it ends as recorded, owning the same relics
+
+### Requirement: Fallible agent
+The simulator SHALL include a fallible agent, named `fallible`, that never flags. On each turn it SHALL uncover a tile the solver has proven safe, if there is one. Otherwise it SHALL guess: it SHALL uncover a random covered, unflagged tile next to an uncovered number, or any covered, unflagged tile if none is next to one, drawing from a generator seeded from the game's seed, and mark the move as a guess.
+
+#### Scenario: Fallible plays only proven moves
+- **WHEN** the fallible agent marks an action as deduced
+- **THEN** the action never uncovers a mine
+
+#### Scenario: Between rules and solver
+- **WHEN** the rules, fallible and solver agents play the same batch of 1,000 boards 9 wide, 9 high with 10 mines
+- **THEN** the fallible agent wins a larger share of games than the rules agent, and a smaller share than the solver agent
+
+#### Scenario: Selecting the fallible agent
+- **WHEN** `runs` is given `--agent fallible`
+- **THEN** the runs' boards are played by the fallible agent
+
+### Requirement: Economy statistics
+A batch of seeded runs SHALL also report relics bought per run, the mean floors cleared per run, shop visits per run, the share of shop visits that bought something, and the share that left wanting: the agent moved on while the shop still had an item it would have bought with more gold. Skipped items are never wanted.
+
+#### Scenario: Floors cleared
+- **WHEN** a batch's runs are all won
+- **THEN** its mean floors cleared per run is the number of floors
+
+#### Scenario: Leaving wanting
+- **WHEN** a simulated run at full health with 30 gold leaves a shop whose relic it could not afford, with hints on
+- **THEN** the visit counts as one that bought something (a hint charge) and as one that left wanting
+
+#### Scenario: Skipped items are not wanted
+- **WHEN** a simulated run told to skip the relic leaves a shop whose relic it could not afford, having bought what else it wanted
+- **THEN** the visit does not count as leaving wanting
