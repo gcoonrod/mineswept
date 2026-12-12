@@ -103,7 +103,8 @@
   - the measurement table, re-measured in release, with the fallible agent's rows.
 - [x] 5.2 Run `scripts/ci.sh` and `cargo test --release -p mineswept-sim -- --ignored`. Play a scripted run (`cargo dev`) through a shop, and check that `dump` and the panel show the new prices.
   `scripts/ci.sh`: all checks passed. Ignored tests: `difficulty`, `scouting_pays` and `economy` pass (3 passed). Scripted run, seed 0: `solve enter:3 solve enter:3 solve dump hud buy:hint buy:heal buy:hint dump hud`. After three rooms the HUD shows 54 gold (18 a room), and the shop on floor 3 opens with 2 hint charges and 1 healing. Buying healing at full health is refused (`FullHealth`), and the two charges at 15 leave 24 gold and 4 hints. The panel's rows and prices are pinned by `rows_show_prices_stock_and_availability`.
-- [ ] 5.3 Push `feature/economy-tuning` and open a pull request into `develop`. Verify that all three CI jobs pass, and record the results here.
+- [x] 5.3 Push `feature/economy-tuning` and open a pull request into `develop`. Verify that all three CI jobs pass, and record the results here.
+  PR #17 (868bef8): fmt and clippy passed in 36 s, test in 2m01s, web build in 57 s. Greptile approved with no comments.
 
 ## Workflow follow-up
 
