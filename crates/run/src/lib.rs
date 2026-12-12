@@ -86,7 +86,7 @@ pub const SHOP_HEALS: u8 = 1;
 pub const HINT_PRICE: u32 = 15;
 
 /// The price of healing in a shop.
-pub const HEAL_PRICE: u32 = 25;
+pub const HEAL_PRICE: u32 = 20;
 
 /// How many floors above a room entered the player sees shops.
 pub const SHOP_SIGHT_FLOORS: usize = 2;
@@ -98,10 +98,10 @@ pub const SHOP_SIGHT_COLUMNS: usize = 2;
 pub const STARTING_HINTS: u8 = 2;
 
 /// Gold for clearing an ordinary room.
-pub const ROOM_GOLD: u32 = 10;
+pub const ROOM_GOLD: u32 = 18;
 
 /// Gold for clearing an elite room.
-pub const ELITE_GOLD: u32 = 25;
+pub const ELITE_GOLD: u32 = 18;
 
 /// The ordinary board of each floor, never easier than the floor before.
 /// Elite rooms are harder: see [`elite_config`]. Tuned with `mineswept-sim

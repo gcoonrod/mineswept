@@ -177,6 +177,27 @@ pub struct RunRecord {
     pub heals_bought: u32,
     /// Relics gained, from offers and shops.
     pub relics: u32,
+    /// Relics bought in shops.
+    pub relics_bought: u32,
+    /// Shops left after their board was won.
+    pub shop_visits: u32,
+    /// Shop visits with at least one purchase.
+    pub shop_buys: u32,
+    /// Shop visits left wanting: see [`RunOptions::wants`].
+    pub shop_wanting: u32,
+}
+
+impl RunRecord {
+    /// Floors cleared: all of them for a won run, else the floors below the
+    /// one it ended on.
+    #[must_use]
+    pub fn floors_cleared(&self) -> usize {
+        if self.outcome == RunOutcome::Won {
+            FLOOR_COUNT
+        } else {
+            self.floor
+        }
+    }
 }
 
 /// The order simulated runs prefer relics in: those that save health
@@ -200,19 +221,90 @@ fn preferred(offer: &[Relic]) -> Option<Relic> {
         .find(|relic| offer.contains(relic))
 }
 
-/// What the agent buys next in an open shop, given whether it may buy each
-/// item now: healing first, then the relic, then hint charges when `hints`
-/// is on.
-fn next_purchase(can_buy: impl Fn(ShopItem) -> bool, hints: bool) -> Option<ShopItem> {
-    if can_buy(ShopItem::Heal) {
-        Some(ShopItem::Heal)
-    } else if can_buy(ShopItem::Relic) {
-        Some(ShopItem::Relic)
-    } else if hints && can_buy(ShopItem::Hint) {
-        Some(ShopItem::Hint)
-    } else {
-        None
+/// Shop items a simulated run never buys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Skip(u8);
+
+impl Skip {
+    /// No items skipped.
+    pub const NONE: Self = Self(0);
+
+    const fn bit(item: ShopItem) -> u8 {
+        match item {
+            ShopItem::Hint => 1,
+            ShopItem::Heal => 2,
+            ShopItem::Relic => 4,
+        }
     }
+
+    /// These skips, and `item` too.
+    #[must_use]
+    pub const fn with(self, item: ShopItem) -> Self {
+        Self(self.0 | Self::bit(item))
+    }
+
+    /// Whether `item` is skipped.
+    #[must_use]
+    pub const fn contains(self, item: ShopItem) -> bool {
+        self.0 & Self::bit(item) != 0
+    }
+
+    /// The skipped items, in [`ShopItem::ALL`] order.
+    pub fn items(self) -> impl Iterator<Item = ShopItem> {
+        ShopItem::ALL
+            .into_iter()
+            .filter(move |&item| self.contains(item))
+    }
+}
+
+/// How a simulated run plays, beyond its agent and path policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct RunOptions {
+    /// Spend hint charges instead of guessing, and buy charges in shops.
+    pub hints: bool,
+    /// Shop items never bought.
+    pub skip: Skip,
+}
+
+impl RunOptions {
+    /// Hints on, nothing skipped.
+    #[must_use]
+    pub const fn with_hints() -> Self {
+        Self {
+            hints: true,
+            skip: Skip::NONE,
+        }
+    }
+
+    /// Whether the agent's shopping would buy `item`, gold and stock
+    /// allowing: healing and relics, and hint charges with hints on, unless
+    /// skipped. (Healing is refused at full health by the run itself.)
+    #[must_use]
+    pub const fn wants(self, item: ShopItem) -> bool {
+        !self.skip.contains(item) && (self.hints || !matches!(item, ShopItem::Hint))
+    }
+}
+
+/// What the agent buys next in an open shop, given whether it may buy each
+/// item now: hint charges first (with hints on), then healing, then the
+/// relic, each only if `options` wants it. Charges come first because they
+/// are worth the most per gold to an agent that guesses badly; an agent
+/// that doesn't spend hints never buys them.
+fn next_purchase(can_buy: impl Fn(ShopItem) -> bool, options: RunOptions) -> Option<ShopItem> {
+    [ShopItem::Hint, ShopItem::Heal, ShopItem::Relic]
+        .into_iter()
+        .find(|&item| options.wants(item) && can_buy(item))
+}
+
+/// Whether the agent leaves this shop wanting: it still holds an item the
+/// agent would buy, refused only for lack of gold.
+fn left_wanting(
+    can_buy: impl Fn(ShopItem) -> Result<(), RunRejection>,
+    options: RunOptions,
+) -> bool {
+    ShopItem::ALL
+        .into_iter()
+        .any(|item| options.wants(item) && can_buy(item) == Err(RunRejection::NotEnoughGold))
 }
 
 /// The board action to play for an agent's `action`. Agents may choose to
@@ -239,39 +331,61 @@ fn board_config(run: &Run) -> BoardConfig {
     BoardConfig::new(board.width(), board.height(), board.mine_count())
 }
 
+impl RunRecord {
+    /// A record of a run not yet played.
+    fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            actions: Vec::new(),
+            outcome: RunOutcome::Won,
+            floor: 0,
+            health: 0,
+            mines_hit: 0,
+            elites: 0,
+            guesses: 0,
+            hints_used: 0,
+            gold_earned: 0,
+            gold_spent: 0,
+            hints_bought: 0,
+            heals_bought: 0,
+            relics: 0,
+            relics_bought: 0,
+            shop_visits: 0,
+            shop_buys: 0,
+            shop_wanting: 0,
+        }
+    }
+
+    /// Counts a shop visit as the run leaves the shop.
+    fn leave_shop(&mut self, bought: bool, wanting: bool) {
+        self.shop_visits += 1;
+        self.shop_buys += u32::from(bought);
+        self.shop_wanting += u32::from(wanting);
+    }
+}
+
 /// Plays the run with `seed` to the end: a fresh `agent` plays each room's
 /// board, and a `path` policy chooses each next room.
 ///
-/// With `hints`, whenever the agent's move would be a guess and a hint
-/// charge is left, the charge is spent ([`RunAction::Hint`]) and the hint
-/// is played instead: a safe or guessed tile revealed, or a wrong flag
-/// removed. The agent isn't told; its next move reads the new view.
+/// With `options.hints`, whenever the agent's move would be a guess and a
+/// hint charge is left, the charge is spent ([`RunAction::Hint`]) and the
+/// hint is played instead: a safe or guessed tile revealed, or a wrong flag
+/// removed. The agent isn't told; its next move reads the new view. Items in
+/// `options.skip` are never bought.
 ///
 /// # Panics
 ///
 /// Never in practice: a board in play always has a hint.
 #[must_use]
-pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> RunRecord {
+pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions) -> RunRecord {
+    let hints = options.hints;
     let mut run = Run::new(seed);
     let mut policy = path.build(seed);
     let mut room_agent = agent.build(room_agent_seed(seed, 0));
     let mut room_actions = 0;
-    let mut record = RunRecord {
-        seed,
-        actions: Vec::new(),
-        outcome: RunOutcome::Won,
-        floor: 0,
-        health: 0,
-        mines_hit: 0,
-        elites: 0,
-        guesses: 0,
-        hints_used: 0,
-        gold_earned: 0,
-        gold_spent: 0,
-        hints_bought: 0,
-        heals_bought: 0,
-        relics: 0,
-    };
+    let mut record = RunRecord::new(seed);
+    // Whether the open shop sold anything on this visit.
+    let mut bought_here = false;
     record.outcome = loop {
         match run.view().status() {
             RunStatus::Won => break RunOutcome::Won,
@@ -282,11 +396,16 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
             let view = run.view();
             if let Some(relic) = view.offer().and_then(preferred) {
                 RunAction::TakeRelic(relic)
+            } else if let Some(item) = next_purchase(|item| view.can_buy(item).is_ok(), options) {
+                RunAction::Buy(item)
             } else {
-                match next_purchase(|item| view.can_buy(item).is_ok(), hints) {
-                    Some(item) => RunAction::Buy(item),
-                    None => RunAction::Enter(policy.choose(&view)),
+                if view.shop().is_some() {
+                    record.leave_shop(
+                        bought_here,
+                        left_wanting(|item| view.can_buy(item), options),
+                    );
                 }
+                RunAction::Enter(policy.choose(&view))
             }
         } else {
             if room_actions >= action_limit(board_config(&run)) {
@@ -333,12 +452,14 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, hints: bool) -> Run
                     room_actions = 0;
                 }
                 RunEvent::GoldEarned { amount, .. } => record.gold_earned += amount,
+                RunEvent::ShopOpened { .. } => bought_here = false,
                 RunEvent::Bought { item, .. } => {
+                    bought_here = true;
                     record.gold_spent += item.price();
                     match item {
                         ShopItem::Hint => record.hints_bought += 1,
                         ShopItem::Heal => record.heals_bought += 1,
-                        ShopItem::Relic => {}
+                        ShopItem::Relic => record.relics_bought += 1,
                     }
                 }
                 RunEvent::RelicTaken { .. } => record.relics += 1,
@@ -358,8 +479,8 @@ pub struct RunBatchReport {
     pub agent: AgentKind,
     /// The path policy.
     pub path: PathKind,
-    /// Whether the agent spent hint charges instead of guessing.
-    pub hints: bool,
+    /// Hints and skipped items.
+    pub options: RunOptions,
     /// The seed the runs' seeds were drawn from.
     pub base_seed: u64,
     /// Runs played.
@@ -392,6 +513,16 @@ pub struct RunBatchReport {
     pub heals_bought: u64,
     /// Relics gained over all runs.
     pub relics: u64,
+    /// Relics bought in shops over all runs.
+    pub relics_bought: u64,
+    /// Floors cleared over all runs.
+    pub floors_cleared: u64,
+    /// Shop visits over all runs.
+    pub shop_visits: u64,
+    /// Shop visits with a purchase.
+    pub shop_buys: u64,
+    /// Shop visits left wanting.
+    pub shop_wanting: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
 }
@@ -477,6 +608,46 @@ impl RunBatchReport {
         per(self.relics, self.runs)
     }
 
+    /// Relics bought in shops per run.
+    #[must_use]
+    pub fn mean_relics_bought(&self) -> f64 {
+        per(self.relics_bought, self.runs)
+    }
+
+    /// How many of `item` were bought per run.
+    #[must_use]
+    pub fn mean_bought(&self, item: ShopItem) -> f64 {
+        match item {
+            ShopItem::Hint => self.mean_hints_bought(),
+            ShopItem::Heal => self.mean_heals_bought(),
+            ShopItem::Relic => self.mean_relics_bought(),
+        }
+    }
+
+    /// Floors cleared per run: a won run clears them all.
+    #[must_use]
+    pub fn mean_floors_cleared(&self) -> f64 {
+        per(self.floors_cleared, self.runs)
+    }
+
+    /// Shop visits per run.
+    #[must_use]
+    pub fn mean_shop_visits(&self) -> f64 {
+        per(self.shop_visits, self.runs)
+    }
+
+    /// The share of shop visits with a purchase; 0 with no visits.
+    #[must_use]
+    pub fn buying_share(&self) -> f64 {
+        share(self.shop_buys, self.shop_visits)
+    }
+
+    /// The share of shop visits left wanting; 0 with no visits.
+    #[must_use]
+    pub fn wanting_share(&self) -> f64 {
+        share(self.shop_wanting, self.shop_visits)
+    }
+
     /// The share of runs that ended (lost or abandoned) before `floor`,
     /// 0-based: those that never cleared a room on it.
     #[must_use]
@@ -486,14 +657,14 @@ impl RunBatchReport {
     }
 }
 
-/// Plays `runs` runs with a board `agent` and a `path` policy, spending hint
-/// charges instead of guessing when `hints` is set ([`play_run`]). Run `i`
-/// uses the `i`-th value drawn from `GameRng::new(base_seed)` as its seed.
+/// Plays `runs` runs with a board `agent`, a `path` policy and `options`
+/// ([`play_run`]). Run `i` uses the `i`-th value drawn from
+/// `GameRng::new(base_seed)` as its seed.
 #[must_use]
 pub fn run_runs(
     agent: AgentKind,
     path: PathKind,
-    hints: bool,
+    options: RunOptions,
     runs: u32,
     base_seed: u64,
 ) -> RunBatchReport {
@@ -501,7 +672,7 @@ pub fn run_runs(
     let mut report = RunBatchReport {
         agent,
         path,
-        hints,
+        options,
         base_seed,
         runs,
         won: 0,
@@ -518,17 +689,27 @@ pub fn run_runs(
         hints_bought: 0,
         heals_bought: 0,
         relics: 0,
+        relics_bought: 0,
+        floors_cleared: 0,
+        shop_visits: 0,
+        shop_buys: 0,
+        shop_wanting: 0,
         first_losses: Vec::new(),
     };
     for _ in 0..runs {
         let seed = seeds.next_u64();
-        let record = play_run(seed, agent, path, hints);
+        let record = play_run(seed, agent, path, options);
+        report.floors_cleared += record.floors_cleared() as u64;
+        report.shop_visits += u64::from(record.shop_visits);
+        report.shop_buys += u64::from(record.shop_buys);
+        report.shop_wanting += u64::from(record.shop_wanting);
         report.hints_used += u64::from(record.hints_used);
         report.gold_earned += u64::from(record.gold_earned);
         report.gold_spent += u64::from(record.gold_spent);
         report.hints_bought += u64::from(record.hints_bought);
         report.heals_bought += u64::from(record.heals_bought);
         report.relics += u64::from(record.relics);
+        report.relics_bought += u64::from(record.relics_bought);
         report.mines_hit += u64::from(record.mines_hit);
         report.elites += u64::from(record.elites);
         report.guesses += u64::from(record.guesses);
@@ -553,6 +734,34 @@ pub fn run_runs(
     report
 }
 
+/// `part` out of `whole`, or 0 when `whole` is 0.
+#[allow(clippy::cast_precision_loss)] // counts far below 2^52
+fn share(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        part as f64 / whole as f64
+    }
+}
+
+/// A shop item's name on the command line.
+#[must_use]
+pub const fn item_name(item: ShopItem) -> &'static str {
+    match item {
+        ShopItem::Hint => "hint",
+        ShopItem::Heal => "heal",
+        ShopItem::Relic => "relic",
+    }
+}
+
+/// The shop item called `name` on the command line.
+#[must_use]
+pub fn item_from_name(name: &str) -> Option<ShopItem> {
+    ShopItem::ALL
+        .into_iter()
+        .find(|&item| item_name(item) == name)
+}
+
 fn percent(fraction: f64) -> String {
     format!("{:.1}%", fraction * 100.0)
 }
@@ -560,10 +769,16 @@ fn percent(fraction: f64) -> String {
 impl fmt::Display for RunBatchReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (low, high) = self.win_interval();
-        let hints = if self.hints { ", hints on" } else { "" };
+        let hints = if self.options.hints { ", hints on" } else { "" };
+        let skip: Vec<&str> = self.options.skip.items().map(item_name).collect();
+        let skip = if skip.is_empty() {
+            String::new()
+        } else {
+            format!(", skipping {}", skip.join(","))
+        };
         writeln!(
             f,
-            "agent {}, path {}{hints}, {} runs, base seed {}",
+            "agent {}, path {}{hints}{skip}, {} runs, base seed {}",
             self.agent, self.path, self.runs, self.base_seed
         )?;
         writeln!(
@@ -619,6 +834,31 @@ impl fmt::Display for RunBatchReport {
             self.mean_heals_bought()
         )?;
         writeln!(f, "relics gained per run    {:>5.2}", self.mean_relics())?;
+        writeln!(
+            f,
+            "relics bought per run    {:>5.2}",
+            self.mean_relics_bought()
+        )?;
+        writeln!(
+            f,
+            "floors cleared per run   {:>5.2}",
+            self.mean_floors_cleared()
+        )?;
+        writeln!(
+            f,
+            "shop visits per run      {:>5.2}",
+            self.mean_shop_visits()
+        )?;
+        writeln!(
+            f,
+            "visits with a purchase  {:>6}",
+            percent(self.buying_share())
+        )?;
+        writeln!(
+            f,
+            "visits left wanting     {:>6}",
+            percent(self.wanting_share())
+        )?;
         if !self.first_losses.is_empty() {
             let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
             writeln!(f, "first losses (run seeds): {}", seeds.join(", "))?;
@@ -638,7 +878,7 @@ mod tests {
     fn solver_runs_end_won_or_lost() {
         for path in PathKind::ALL {
             for seed in 0..15 {
-                let record = play_run(seed, AgentKind::Solver, path, false);
+                let record = play_run(seed, AgentKind::Solver, path, RunOptions::default());
                 assert!(
                     matches!(record.outcome, RunOutcome::Won | RunOutcome::Lost),
                     "{path} seed {seed}: {:?}",
@@ -654,8 +894,8 @@ mod tests {
             for path in PathKind::ALL {
                 for seed in 0..5 {
                     assert_eq!(
-                        play_run(seed, agent, path, false),
-                        play_run(seed, agent, path, false),
+                        play_run(seed, agent, path, RunOptions::default()),
+                        play_run(seed, agent, path, RunOptions::default()),
                         "{agent} {path} {seed}"
                     );
                 }
@@ -663,20 +903,43 @@ mod tests {
         }
     }
 
-    /// The shop rules for one purchase, as `Run` applies them.
-    fn shop_model(health: u8, gold: u32, stock: Stock) -> impl Fn(ShopItem) -> bool {
+    /// The shop rules for one purchase, as `Run` applies them, with the
+    /// rejection.
+    fn shop_rules(
+        health: u8,
+        gold: u32,
+        stock: Stock,
+    ) -> impl Fn(ShopItem) -> Result<(), RunRejection> {
         move |item| {
-            stock.left(item) > 0
-                && !(item == ShopItem::Heal && health >= BASE_MAX_HEALTH)
-                && gold >= item.price()
+            if stock.left(item) == 0 {
+                Err(RunRejection::SoldOut)
+            } else if item == ShopItem::Heal && health >= BASE_MAX_HEALTH {
+                Err(RunRejection::FullHealth)
+            } else if gold < item.price() {
+                Err(RunRejection::NotEnoughGold)
+            } else {
+                Ok(())
+            }
         }
     }
 
-    #[test]
-    fn healing_first_then_charges() {
-        let (mut health, mut gold, mut stock) = (2, 40, Stock::FULL);
+    /// The shop rules for one purchase, as `Run` applies them.
+    fn shop_model(health: u8, gold: u32, stock: Stock) -> impl Fn(ShopItem) -> bool {
+        let rules = shop_rules(health, gold, stock);
+        move |item| rules(item).is_ok()
+    }
+
+    /// Buys what `options` wants until nothing more can be bought, and
+    /// returns the purchases, the gold left and whether the agent leaves
+    /// wanting.
+    fn shop_visit(
+        mut health: u8,
+        mut gold: u32,
+        mut stock: Stock,
+        options: RunOptions,
+    ) -> (Vec<ShopItem>, u32, bool) {
         let mut bought = Vec::new();
-        while let Some(item) = next_purchase(shop_model(health, gold, stock), true) {
+        while let Some(item) = next_purchase(shop_model(health, gold, stock), options) {
             bought.push(item);
             gold -= item.price();
             match item {
@@ -688,12 +951,136 @@ mod tests {
                 ShopItem::Relic => stock.relics -= 1,
             }
         }
-        assert_eq!(bought, [ShopItem::Heal, ShopItem::Hint]);
+        let wanting = left_wanting(shop_rules(health, gold, stock), options);
+        (bought, gold, wanting)
+    }
+
+    #[test]
+    fn skipping_an_item() {
+        let skip_heal = RunOptions {
+            hints: true,
+            skip: Skip::NONE.with(ShopItem::Heal),
+        };
+        let (bought, gold, _) = shop_visit(2, 40, Stock::FULL, skip_heal);
+        assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint]);
+        assert_eq!(gold, 10);
+        // Skipping everything buys nothing.
+        let all = RunOptions {
+            hints: true,
+            skip: Skip::NONE
+                .with(ShopItem::Hint)
+                .with(ShopItem::Heal)
+                .with(ShopItem::Relic),
+        };
+        let stock = Stock::with_relic(Some(Relic::Heart));
+        assert_eq!(shop_visit(2, 500, stock, all), (vec![], 500, false));
+    }
+
+    #[test]
+    fn leaving_wanting() {
+        let stock = Stock::with_relic(Some(Relic::Compass));
+        let (bought, gold, wanting) = shop_visit(3, 30, stock, RunOptions::with_hints());
+        assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint]);
         assert_eq!(gold, 0);
-        // With hints off, no charges; at full health, no healing.
-        assert_eq!(next_purchase(shop_model(3, 100, Stock::FULL), false), None);
+        assert!(wanting, "the relic was out of reach");
+        // A skipped relic is not wanted.
+        let skip_relic = RunOptions {
+            hints: true,
+            skip: Skip::NONE.with(ShopItem::Relic),
+        };
+        assert!(!shop_visit(3, 30, stock, skip_relic).2);
+        // Healing at full health, and charges with hints off, are not
+        // wanted; healing while hurt is.
+        assert!(!shop_visit(3, 0, Stock::FULL, RunOptions::default()).2);
+        assert!(shop_visit(2, 0, Stock::FULL, RunOptions::default()).2);
+    }
+
+    #[test]
+    fn skipped_items_are_never_bought() {
+        let options = RunOptions {
+            hints: true,
+            skip: Skip::NONE.with(ShopItem::Hint).with(ShopItem::Heal),
+        };
+        let mut visits = 0;
+        for seed in 0..30 {
+            let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
+            assert_eq!((record.hints_bought, record.heals_bought), (0, 0));
+            let (run, _) = Run::replay(seed, &record.actions).unwrap();
+            assert_eq!(run.view().health(), record.health);
+            visits += record.shop_visits;
+            assert!(record.shop_buys <= record.shop_visits);
+            assert!(record.shop_wanting <= record.shop_visits);
+        }
+        assert!(visits > 0);
+    }
+
+    #[test]
+    fn floors_cleared_add_up() {
+        let report = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            60,
+            2,
+        );
+        let lost: u64 = report
+            .ended_on
+            .iter()
+            .zip(0_u64..)
+            .map(|(&runs, floor)| floor * u64::from(runs))
+            .sum();
+        let won = u64::from(report.won) * u64::try_from(FLOOR_COUNT).unwrap();
+        assert_eq!(report.floors_cleared, won + lost);
+        let won_run = RunRecord {
+            outcome: RunOutcome::Won,
+            floor: FLOOR_COUNT - 1,
+            ..play_run(
+                0,
+                AgentKind::Solver,
+                PathKind::Cautious,
+                RunOptions::default(),
+            )
+        };
+        assert_eq!(won_run.floors_cleared(), FLOOR_COUNT);
+    }
+
+    #[test]
+    fn charges_first_then_healing() {
+        let (mut health, mut gold, mut stock) = (2, 50, Stock::FULL);
+        let mut bought = Vec::new();
+        while let Some(item) =
+            next_purchase(shop_model(health, gold, stock), RunOptions::with_hints())
+        {
+            bought.push(item);
+            gold -= item.price();
+            match item {
+                ShopItem::Hint => stock.hints -= 1,
+                ShopItem::Heal => {
+                    stock.heals -= 1;
+                    health += 1;
+                }
+                ShopItem::Relic => stock.relics -= 1,
+            }
+        }
+        assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint, ShopItem::Heal]);
+        assert_eq!(gold, 0);
+        // 40 gold: two charges, and 10 gold is too little for healing.
         assert_eq!(
-            next_purchase(shop_model(3, 100, Stock::FULL), true),
+            shop_visit(2, 40, Stock::FULL, RunOptions::with_hints()),
+            (vec![ShopItem::Hint, ShopItem::Hint], 10, true)
+        );
+        // With hints off, no charges: healing first.
+        assert_eq!(
+            shop_visit(2, 40, Stock::FULL, RunOptions::default()),
+            (vec![ShopItem::Heal], 20, false)
+        );
+        // With hints off, no charges; at full health, no healing.
+        assert_eq!(
+            next_purchase(shop_model(3, 100, Stock::FULL), RunOptions::default()),
+            None
+        );
+        assert_eq!(
+            next_purchase(shop_model(3, 100, Stock::FULL), RunOptions::with_hints()),
             Some(ShopItem::Hint)
         );
     }
@@ -703,7 +1090,11 @@ mod tests {
         let (mut heals, mut charges) = (0, 0);
         for seed in 0..30 {
             for hints in [false, true] {
-                let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, hints);
+                let options = RunOptions {
+                    hints,
+                    skip: Skip::NONE,
+                };
+                let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
                 let (run, events) = Run::replay(seed, &record.actions).unwrap();
                 assert_eq!(run.view().health(), record.health);
                 assert_eq!(run.view().gold(), record.gold_earned - record.gold_spent);
@@ -735,7 +1126,12 @@ mod tests {
         assert_eq!(preferred(&[]), None);
         let mut taken = 0;
         for seed in 0..40 {
-            let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, false);
+            let record = play_run(
+                seed,
+                AgentKind::Solver,
+                PathKind::Cautious,
+                RunOptions::default(),
+            );
             // Replay step by step, checking each take against its offer.
             let mut run = Run::new(seed);
             for &action in &record.actions {
@@ -750,30 +1146,35 @@ mod tests {
     }
 
     #[test]
-    fn the_relic_before_charges() {
+    fn charges_before_the_relic() {
         let stock = Stock::with_relic(Some(Relic::Compass));
+        // 60 gold: two charges, then the relic.
         assert_eq!(
-            next_purchase(shop_model(3, 65, stock), true),
-            Some(ShopItem::Relic)
+            shop_visit(3, 60, stock, RunOptions::with_hints()),
+            (
+                vec![ShopItem::Hint, ShopItem::Hint, ShopItem::Relic],
+                0,
+                false
+            )
         );
-        // 15 gold left: one charge.
-        let stock = Stock { relics: 0, ..stock };
+        // Without hints, 45 gold buys the relic.
         assert_eq!(
-            next_purchase(shop_model(3, 15, stock), true),
-            Some(ShopItem::Hint)
+            shop_visit(3, 45, stock, RunOptions::default()),
+            (vec![ShopItem::Relic], 15, false)
         );
-        // Hurt with 65 gold: healing comes first, then 40 gold buys no relic.
+        // Hurt with 45 gold and hints off: healing comes first, then 25
+        // gold buys no relic.
         assert_eq!(
             next_purchase(
-                shop_model(2, 65, Stock::with_relic(Some(Relic::Heart))),
-                true
+                shop_model(2, 45, Stock::with_relic(Some(Relic::Heart))),
+                RunOptions::default()
             ),
             Some(ShopItem::Heal)
         );
         assert_eq!(
             next_purchase(
-                shop_model(3, 40, Stock::with_relic(Some(Relic::Heart))),
-                false
+                shop_model(3, 25, Stock::with_relic(Some(Relic::Heart))),
+                RunOptions::default()
             ),
             None
         );
@@ -783,7 +1184,12 @@ mod tests {
     fn hints_replace_guesses() {
         let mut spent = 0;
         for seed in 0..30 {
-            let without = play_run(seed, AgentKind::Rules, PathKind::Random, false);
+            let without = play_run(
+                seed,
+                AgentKind::Rules,
+                PathKind::Random,
+                RunOptions::default(),
+            );
             assert_eq!(without.hints_used, 0);
             assert!(!without.actions.contains(&RunAction::Hint));
             let (run, _) = Run::replay(seed, &without.actions).unwrap();
@@ -793,10 +1199,20 @@ mod tests {
                 STARTING_HINTS + satchel * SATCHEL_HINTS
             );
 
-            let with = play_run(seed, AgentKind::Rules, PathKind::Random, true);
+            let with = play_run(
+                seed,
+                AgentKind::Rules,
+                PathKind::Random,
+                RunOptions::with_hints(),
+            );
             assert_eq!(
                 with,
-                play_run(seed, AgentKind::Rules, PathKind::Random, true)
+                play_run(
+                    seed,
+                    AgentKind::Rules,
+                    PathKind::Random,
+                    RunOptions::with_hints()
+                )
             );
             let (run, _) = Run::replay(seed, &with.actions).unwrap();
             assert_eq!(run.view().health(), with.health);
@@ -822,7 +1238,7 @@ mod tests {
     fn records_replay() {
         for agent in AgentKind::ALL {
             for seed in 0..10 {
-                let record = play_run(seed, agent, PathKind::Random, false);
+                let record = play_run(seed, agent, PathKind::Random, RunOptions::default());
                 let (run, _) = Run::replay(seed, &record.actions).unwrap();
                 assert_eq!(run.view().health(), record.health);
                 assert_eq!(run.view().floor(), record.floor);
@@ -852,7 +1268,12 @@ mod tests {
     fn cautious_follows_the_chances() {
         let mut choices = 0;
         for seed in 0..60 {
-            let record = play_run(seed, AgentKind::Solver, PathKind::Random, false);
+            let record = play_run(
+                seed,
+                AgentKind::Solver,
+                PathKind::Random,
+                RunOptions::default(),
+            );
             let mut run = Run::new(seed);
             for &action in &record.actions {
                 if matches!(action, RunAction::Enter(_)) {
@@ -886,7 +1307,13 @@ mod tests {
 
     #[test]
     fn batch_counts_add_up() {
-        let report = run_runs(AgentKind::Rules, PathKind::Random, false, 300, 7);
+        let report = run_runs(
+            AgentKind::Rules,
+            PathKind::Random,
+            RunOptions::default(),
+            300,
+            7,
+        );
         assert_eq!(report.won + report.lost + report.abandoned, 300);
         assert_eq!(
             report.ended_on.iter().sum::<u32>(),
@@ -898,10 +1325,87 @@ mod tests {
 
     #[test]
     fn same_batch_twice() {
-        let first = run_runs(AgentKind::Random, PathKind::Random, false, 100, 3);
-        let second = run_runs(AgentKind::Random, PathKind::Random, false, 100, 3);
+        let first = run_runs(
+            AgentKind::Random,
+            PathKind::Random,
+            RunOptions::default(),
+            100,
+            3,
+        );
+        let second = run_runs(
+            AgentKind::Random,
+            PathKind::Random,
+            RunOptions::default(),
+            100,
+            3,
+        );
         assert_eq!(first, second);
         assert_eq!(first.to_string(), second.to_string());
+    }
+
+    /// The fewest floors cleared that each purchase of an item must add, on
+    /// average, for the item to pay.
+    const PAYS: f64 = 0.05;
+
+    /// The economy targets (the `run` spec's "Economy targets"): run in
+    /// release with `cargo test --release -p mineswept-sim -- --ignored economy`.
+    #[test]
+    #[ignore = "plays 12,000 runs: release builds only"]
+    fn economy() {
+        let fallible = |skip| {
+            run_runs(
+                AgentKind::Fallible,
+                PathKind::Cautious,
+                RunOptions { hints: true, skip },
+                2_000,
+                0,
+            )
+        };
+        let all = fallible(Skip::NONE);
+        println!("{all}");
+        let mut failures = Vec::new();
+        for item in ShopItem::ALL {
+            let without = fallible(Skip::NONE.with(item));
+            let gain = all.mean_floors_cleared() - without.mean_floors_cleared();
+            let bought = all.mean_bought(item);
+            let each = if bought > 0.0 { gain / bought } else { 0.0 };
+            println!(
+                "buying {}: {gain:+.3} floors per run, {bought:.2} bought per run, {each:+.3} floors each",
+                item_name(item)
+            );
+            if gain <= 0.0 || each < PAYS {
+                failures.push(format!(
+                    "buying {} gains {each:+.3} floors each",
+                    item_name(item)
+                ));
+            }
+        }
+        let solver = |path| run_runs(AgentKind::Solver, path, RunOptions::default(), 2_000, 0);
+        let gap = solver(PathKind::Cautious).win_rate() - solver(PathKind::Random).win_rate();
+        println!(
+            "scouting: cautious wins {:+.1} points over random",
+            gap * 100.0
+        );
+        if gap < 0.20 {
+            failures.push(format!(
+                "cautious paths win only {:.1} points more",
+                gap * 100.0
+            ));
+        }
+        let (buying, wanting) = (all.buying_share(), all.wanting_share());
+        println!(
+            "shops: {:.1}% of visits buy, {:.1}% leave wanting",
+            buying * 100.0,
+            wanting * 100.0
+        );
+        if buying < 0.60 || wanting < 0.50 {
+            failures.push(format!(
+                "{:.1}% of visits buy and {:.1}% leave wanting",
+                buying * 100.0,
+                wanting * 100.0
+            ));
+        }
+        assert!(failures.is_empty(), "{}", failures.join("; "));
     }
 
     /// The difficulty target: run in release with
@@ -909,8 +1413,20 @@ mod tests {
     #[test]
     #[ignore = "plays 4,000 runs: release builds only"]
     fn difficulty() {
-        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, false, 2_000, 0);
-        let rules = run_runs(AgentKind::Rules, PathKind::Random, false, 2_000, 0);
+        let solver = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            2_000,
+            0,
+        );
+        let rules = run_runs(
+            AgentKind::Rules,
+            PathKind::Random,
+            RunOptions::default(),
+            2_000,
+            0,
+        );
         println!("{solver}\n{rules}");
         let rate = solver.win_rate();
         assert!((0.45..=0.55).contains(&rate), "solver wins {rate}");
@@ -928,8 +1444,20 @@ mod tests {
     #[test]
     #[ignore = "plays 4,000 runs: release builds only"]
     fn scouting_pays() {
-        let cautious = run_runs(AgentKind::Solver, PathKind::Cautious, false, 2_000, 0);
-        let random = run_runs(AgentKind::Solver, PathKind::Random, false, 2_000, 0);
+        let cautious = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            2_000,
+            0,
+        );
+        let random = run_runs(
+            AgentKind::Solver,
+            PathKind::Random,
+            RunOptions::default(),
+            2_000,
+            0,
+        );
         println!("{cautious}\n{random}");
         let (c, r) = (cautious.mean_elites(), random.mean_elites());
         assert!(
@@ -940,8 +1468,20 @@ mod tests {
 
     #[test]
     fn solver_beats_rules() {
-        let solver = run_runs(AgentKind::Solver, PathKind::Cautious, false, 40, 11);
-        let rules = run_runs(AgentKind::Rules, PathKind::Cautious, false, 40, 11);
+        let solver = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            40,
+            11,
+        );
+        let rules = run_runs(
+            AgentKind::Rules,
+            PathKind::Cautious,
+            RunOptions::default(),
+            40,
+            11,
+        );
         assert!(solver.won > rules.won, "solver {solver}\nrules {rules}");
     }
 }

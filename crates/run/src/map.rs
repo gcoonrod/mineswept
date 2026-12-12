@@ -227,8 +227,8 @@ fn neighbours(pos: MapPos) -> impl Iterator<Item = MapPos> {
         .filter(move |&n| n != pos && n.on_map())
 }
 
-/// The board of an elite room on `floor`: the floor's size, with a third
-/// more mines (at least one more).
+/// The board of an elite room on `floor`: the floor's size, with half again
+/// as many mines (at least one more).
 ///
 /// # Panics
 ///
@@ -236,8 +236,8 @@ fn neighbours(pos: MapPos) -> impl Iterator<Item = MapPos> {
 #[must_use]
 pub const fn elite_config(floor: usize) -> BoardConfig {
     let ordinary = FLOORS[floor];
-    let extra = if ordinary.mines / 3 > 1 {
-        ordinary.mines / 3
+    let extra = if ordinary.mines / 2 > 1 {
+        ordinary.mines / 2
     } else {
         1
     };

@@ -88,7 +88,7 @@ impl Relic {
 /// Relics an elite offers, at most.
 pub const OFFER_SIZE: usize = 3;
 /// The price of a shop's relic.
-pub const RELIC_PRICE: u32 = 50;
+pub const RELIC_PRICE: u32 = 30;
 /// The health a run starts with, and its maximum without Heart.
 pub const BASE_MAX_HEALTH: u8 = 3;
 /// Extra gold per room with Purse.
