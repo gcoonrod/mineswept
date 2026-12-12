@@ -116,6 +116,72 @@ impl Agent for SolverAgent {
     }
 }
 
+/// Plays what the solver proves, like [`SolverAgent`], but guesses like a
+/// player who reads the numbers without weighing chances: a uniformly
+/// chosen covered, unflagged tile next to an uncovered number, or any
+/// covered, unflagged tile when none is next to one. Never flags.
+///
+/// The reference player for the run economy: a hint's guess is the safest
+/// tile, so a hint charge improves exactly the moves it plays badly.
+#[derive(Debug, Clone)]
+pub struct FallibleAgent {
+    rng: GameRng,
+    proven: VecDeque<Pos>,
+}
+
+impl FallibleAgent {
+    /// The fallible agent for the game with `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: agent_rng(seed),
+            proven: VecDeque::new(),
+        }
+    }
+}
+
+impl Agent for FallibleAgent {
+    fn next_move(&mut self, view: &BoardView<'_>) -> Move {
+        if view.status() == BoardStatus::NotStarted {
+            // The first reveal of a board is always safe.
+            return Move::deduced(Action::Reveal(random_covered(*view, &mut self.rng)));
+        }
+        while let Some(pos) = self.proven.pop_front() {
+            if view.tile(pos) == Some(TileView::Hidden) {
+                return Move::deduced(Action::Reveal(pos));
+            }
+        }
+        self.proven = mineswept_solver::analyse(*view)
+            .safe_tiles()
+            .filter(|&pos| view.tile(pos) == Some(TileView::Hidden))
+            .collect();
+        if let Some(pos) = self.proven.pop_front() {
+            return Move::deduced(Action::Reveal(pos));
+        }
+        let frontier = frontier(*view);
+        let pos = match u64::try_from(frontier.len()) {
+            Ok(len) if len > 0 => {
+                let index = usize::try_from(self.rng.below(len)).expect("below the length");
+                frontier[index]
+            }
+            _ => random_covered(*view, &mut self.rng),
+        };
+        Move::guessed(Action::Reveal(pos))
+    }
+}
+
+/// The covered, unflagged tiles next to an uncovered number, row by row.
+fn frontier(view: BoardView<'_>) -> Vec<Pos> {
+    view.tiles()
+        .filter(|&(_, tile)| tile == TileView::Hidden)
+        .map(|(pos, _)| pos)
+        .filter(|&pos| {
+            neighbours(view, pos)
+                .any(|near| matches!(view.tile(near), Some(TileView::Revealed(n)) if n > 0))
+        })
+        .collect()
+}
+
 /// The first move a single uncovered number proves, if any.
 fn single_number_move(view: BoardView<'_>) -> Option<Move> {
     for (pos, tile) in view.tiles() {
@@ -189,11 +255,13 @@ pub enum AgentKind {
     Rules,
     /// [`SolverAgent`].
     Solver,
+    /// [`FallibleAgent`].
+    Fallible,
 }
 
 impl AgentKind {
     /// Every built-in agent.
-    pub const ALL: [Self; 3] = [Self::Random, Self::Rules, Self::Solver];
+    pub const ALL: [Self; 4] = [Self::Random, Self::Rules, Self::Solver, Self::Fallible];
 
     /// The agent's name on the command line and in replays.
     #[must_use]
@@ -202,6 +270,7 @@ impl AgentKind {
             Self::Random => "random",
             Self::Rules => "rules",
             Self::Solver => "solver",
+            Self::Fallible => "fallible",
         }
     }
 
@@ -218,6 +287,7 @@ impl AgentKind {
             Self::Random => Box::new(RandomAgent::new(seed)),
             Self::Rules => Box::new(RulesAgent::new(seed)),
             Self::Solver => Box::new(SolverAgent::new()),
+            Self::Fallible => Box::new(FallibleAgent::new(seed)),
         }
     }
 }
@@ -360,6 +430,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Fallible agent: deduced moves never uncover a mine, and guesses are
+    /// next to a number whenever some covered tile is.
+    #[test]
+    fn fallible_agent_deductions_are_sound_and_guesses_on_the_frontier() {
+        struct Checked(FallibleAgent, u32);
+        impl Agent for Checked {
+            fn next_move(&mut self, view: &BoardView<'_>) -> Move {
+                let mv = self.0.next_move(view);
+                let Action::Reveal(pos) = mv.action else {
+                    panic!("the fallible agent played {:?}", mv.action);
+                };
+                assert_eq!(view.tile(pos), Some(TileView::Hidden));
+                let edge = frontier(*view);
+                if mv.guess && !edge.is_empty() {
+                    assert!(edge.contains(&pos), "{pos} is off the frontier");
+                    self.1 += 1;
+                }
+                mv
+            }
+        }
+        let mut guesses = 0;
+        for seed in 0..500 {
+            let mut agent = Checked(FallibleAgent::new(seed), 0);
+            let record = play(SMALL, seed, &mut agent).unwrap();
+            guesses += agent.1;
+            let mut board = Board::new(SMALL, seed).unwrap();
+            for action in record.actions() {
+                board.apply(action).unwrap();
+            }
+            let mines = &board.view().game_over().expect("finished").mines;
+            for mv in record.moves.iter().filter(|mv| !mv.guess) {
+                let Action::Reveal(pos) = mv.action else {
+                    unreachable!()
+                };
+                assert!(!mines.contains(&pos), "seed {seed}: revealed mine {pos}");
+            }
+        }
+        assert!(guesses > 0);
     }
 
     /// Random agent's moves: checks each move against the view it was chosen

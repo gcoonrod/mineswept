@@ -300,6 +300,22 @@ mod tests {
         );
     }
 
+    /// The fallible agent sits between the rules and solver agents over
+    /// the same 1,000 boards.
+    #[test]
+    fn fallible_agent_is_between_rules_and_solver() {
+        let [rules, fallible, solver] = [AgentKind::Rules, AgentKind::Fallible, AgentKind::Solver]
+            .map(|kind| {
+                run_batch(kind, SMALL, 1000, 0, Boards::Ordinary)
+                    .unwrap()
+                    .win_rate()
+            });
+        assert!(
+            rules < fallible && fallible < solver,
+            "rules {rules}, fallible {fallible}, solver {solver}"
+        );
+    }
+
     /// The solver wins every no-guess board, without guessing.
     #[test]
     fn solver_wins_every_no_guess_board() {

@@ -270,3 +270,41 @@ fn runs_spend_hints() {
         assert!(out.contains(line), "{line}: {out}");
     }
 }
+
+#[test]
+fn runs_with_the_fallible_agent() {
+    let output = sim(&["runs", "--agent", "fallible", "--runs", "20"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with("agent fallible, path cautious, 20 runs, base seed 0\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn runs_skip_purchases() {
+    let output = sim(&["runs", "--hints", "--skip-buy", "hint,heal", "--runs", "30"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with(
+            "agent solver, path cautious, hints on, skipping hint,heal, 30 runs, base seed 0\n"
+        ),
+        "{out}"
+    );
+    for line in [
+        "charges bought per run    0.00",
+        "healing bought per run    0.00",
+        "floors cleared per run",
+        "shop visits per run",
+        "visits with a purchase",
+        "visits left wanting",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert_usage_error(
+        &sim(&["runs", "--skip-buy", "sword"]),
+        "unknown shop item \"sword\"",
+    );
+}

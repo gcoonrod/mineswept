@@ -294,7 +294,7 @@ mod tests {
         let (title, rows) = panel(run.view()).unwrap();
         assert_eq!(title, "Shop");
         let gold = run.view().gold();
-        assert_eq!(gold, 20, "two ordinary rooms");
+        assert_eq!(gold, 36, "two ordinary rooms");
         assert_eq!(
             rows[..2],
             [
@@ -304,20 +304,20 @@ mod tests {
                 ),
                 (
                     PanelChoice::Buy(ShopItem::Heal),
-                    plain("Healing +1   25 gold   1 left", false)
+                    plain("Healing +1   20 gold   1 left", false)
                 ),
             ]
         );
-        // A relic row only when the shop stocks one; 20 gold can't buy it.
+        // A relic row only when the shop stocks one; 36 gold buys it.
         match run.view().shop().unwrap().relic {
             Some(relic) => assert_eq!(
                 rows[2],
                 (
                     PanelChoice::Buy(ShopItem::Relic),
                     RowLook {
-                        label: format!("{}   50 gold   1 left", relic.name()),
+                        label: format!("{}   30 gold   1 left", relic.name()),
                         detail: Some(relic.effect().into()),
-                        available: false
+                        available: true
                     }
                 )
             ),

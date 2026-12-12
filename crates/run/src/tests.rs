@@ -431,7 +431,7 @@ fn no_hint_on_a_cleared_board() {
 
 #[test]
 fn clearing_rooms_earns_gold() {
-    assert_eq!((ROOM_GOLD, ELITE_GOLD), (10, 25));
+    assert_eq!((ROOM_GOLD, ELITE_GOLD), (18, 18));
     // Seed 0 has an elite above the start room (column 2 of floor 2).
     let mut run = Run::new(0);
     run.health = u8::MAX;
@@ -442,8 +442,8 @@ fn clearing_rooms_earns_gold() {
         [
             RunEvent::RoomCleared { room: start() },
             RunEvent::GoldEarned {
-                amount: 10,
-                total: 10
+                amount: 18,
+                total: 18
             }
         ]
     );
@@ -454,15 +454,15 @@ fn clearing_rooms_earns_gold() {
     assert_eq!(
         events[events.len() - 2],
         RunEvent::GoldEarned {
-            amount: 25,
-            total: 35
+            amount: 18,
+            total: 36
         }
     );
     assert!(matches!(
         events.last(),
         Some(RunEvent::RelicsOffered { .. })
     ));
-    assert_eq!(run.view().gold(), 35);
+    assert_eq!(run.view().gold(), 36);
 }
 
 #[test]
@@ -914,7 +914,7 @@ mod map {
 
     #[test]
     fn elite_configs() {
-        let expected = [(10, 13), (13, 17), (27, 36), (49, 65), (55, 73), (106, 141)];
+        let expected = [(10, 15), (13, 19), (27, 40), (49, 73), (55, 82), (106, 159)];
         for (floor, (ordinary, elite)) in expected.into_iter().enumerate() {
             let (o, e) = (FLOORS[floor], elite_config(floor));
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");
@@ -1067,7 +1067,7 @@ mod shops {
     #[test]
     fn buying_healing() {
         let (mut run, _) = at_open_shop();
-        run.gold = 25;
+        run.gold = 20;
         run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
         assert_eq!((run.view().health(), run.view().gold()), (3, 0));
         assert_eq!(run.view().shop().unwrap().heals, 0);
@@ -1353,14 +1353,14 @@ mod relic_effects {
         run.relics = vec![Relic::Purse];
         let (_, events) = clear_room(&mut run);
         assert!(events.contains(&RunEvent::GoldEarned {
-            amount: 15,
-            total: 15
+            amount: 23,
+            total: 23
         }));
         run.apply(RunAction::Enter(2)).unwrap();
         let (_, events) = clear_room(&mut run);
         assert!(events.contains(&RunEvent::GoldEarned {
-            amount: 30,
-            total: 45
+            amount: 23,
+            total: 46
         }));
     }
 
@@ -1565,7 +1565,7 @@ mod relic_effects {
     #[test]
     fn buying_a_relic() {
         let (mut run, _) = shops::at_open_shop();
-        run.gold = 60;
+        run.gold = 40;
         run.shop = Some(Stock::with_relic(Some(Relic::Lantern)));
         let events = run.apply(RunAction::Buy(ShopItem::Relic)).unwrap();
         assert_eq!(
