@@ -73,7 +73,7 @@ room has an ordinary board; once you clear it, the shop opens beside the map:
 |---|---|---|
 | Hint charge | 15 gold | 2 |
 | Healing: +1 health, up to your maximum | 20 gold | 1 |
-| A relic, sometimes | 30 gold | 1 |
+| A relic, in half of shops | 30 gold | 1 |
 
 Click an item to buy it. Items you can't buy (sold out, too dear, or healing
 at full health) are greyed. The shop closes when you enter the next room.
@@ -81,8 +81,7 @@ at full health) are greyed. The shop closes when you enter the next room.
 Relics are lasting effects, each owned at most once and listed in the HUD.
 Clearing an elite room (except on floor 6) offers three you don't own:
 click one in the "Pick a relic" panel beside the map to take it, or enter
-the next room to take none. A shop stocks a relic more often the deeper it
-is: 20% of the time on floor 2, rising to 80% on floor 5.
+the next room to take none. Half of all shops, on any floor, stock a relic.
 
 | Relic | Effect |
 |---|---|
@@ -321,26 +320,26 @@ same map and boards in the game:
 
 ```
 agent solver, path cautious, 2000 runs, base seed 0
-won          1046  52.3%  (95% CI 50.1% to 54.5%)
-lost          954
+won          1047  52.3%  (95% CI 50.2% to 54.5%)
+lost          953
 abandoned       0
 ended on floor         1     2     3     4     5     6
-runs                   0     2    52   168   277   455
-health left after a win   2.11
-mines hit per run         2.70
-elites entered per run    0.39
-guesses per run          13.27
+runs                   0     2    52   164   274   461
+health left after a win   2.12
+mines hit per run         2.71
+elites entered per run    0.38
+guesses per run          13.30
 hints used per run        0.00
-gold earned per run        93.1
-gold spent per run         31.3
+gold earned per run        93.3
+gold spent per run         30.7
 charges bought per run    0.00
 healing bought per run    0.53
-relics gained per run     0.82
-relics bought per run     0.69
-floors cleared per run    5.13
+relics gained per run     0.80
+relics bought per run     0.67
+floors cleared per run    5.14
 shop visits per run       1.51
-visits with a purchase   63.6%
-visits left wanting       5.1%
+visits with a purchase   67.0%
+visits left wanting       7.7%
 first losses (run seeds): 4211859015901796865, ...
 ```
 
@@ -349,14 +348,14 @@ the `solver`, under 1 s for `rules`):
 
 | Agent, path | Won | Ended on floors 1 to 4 | Floors cleared per run | Elites entered per run | Healing bought per run | Relics gained per run |
 |---|---|---|---|---|---|---|
-| `solver`, `cautious` | 52.3% (50.1% to 54.5%) | 11.1% | 5.13 | 0.39 | 0.53 | 0.82 |
-| `solver`, `cautious`, `--hints` | 43.5% (41.3% to 45.7%) | 12.9% | 4.98 | 0.39 | 0.25 | 0.23 |
-| `solver`, `random` | 25.8% (23.9% to 27.7%) | 29.1% | 4.33 | 1.22 | 0.28 | 0.93 |
-| `fallible`, `cautious` | 0.5% (0.3% to 1.0%) | 73.3% | 2.72 | 0.19 | 0.20 | 0.27 |
-| `fallible`, `cautious`, `--hints` | 8.2% (7.1% to 9.5%) | 42.7% | 3.71 | 0.29 | 0.12 | 0.09 |
-| `fallible`, `random`, `--hints` | 2.2% (1.6% to 2.9%) | 69.7% | 2.90 | 0.85 | 0.07 | 0.26 |
-| `rules`, `random` | 0.1% (0.0% to 0.3%) | 92.5% | 2.17 | 0.65 | 0.18 | 0.20 |
-| `rules`, `cautious` | 0.0% (0.0% to 0.2%) | 82.2% | 2.59 | 0.18 | 0.45 | 0.16 |
+| `solver`, `cautious` | 52.3% (50.2% to 54.5%) | 10.9% | 5.14 | 0.38 | 0.53 | 0.80 |
+| `solver`, `cautious`, `--hints` | 43.5% (41.3% to 45.6%) | 12.9% | 4.98 | 0.39 | 0.26 | 0.19 |
+| `solver`, `random` | 26.0% (24.1% to 28.0%) | 28.8% | 4.34 | 1.22 | 0.28 | 0.95 |
+| `fallible`, `cautious` | 0.6% (0.3% to 1.0%) | 73.2% | 2.72 | 0.19 | 0.20 | 0.35 |
+| `fallible`, `cautious`, `--hints` | 8.2% (7.1% to 9.5%) | 42.7% | 3.71 | 0.29 | 0.12 | 0.08 |
+| `fallible`, `random`, `--hints` | 2.2% (1.6% to 2.9%) | 69.7% | 2.90 | 0.85 | 0.07 | 0.25 |
+| `rules`, `random` | 0.0% (0.0% to 0.2%) | 92.5% | 2.17 | 0.65 | 0.18 | 0.22 |
+| `rules`, `cautious` | 0.0% (0.0% to 0.2%) | 81.8% | 2.60 | 0.18 | 0.45 | 0.21 |
 | `rules`, `cautious`, `--hints` | 0.0% (0.0% to 0.2%) | 76.6% | 2.79 | 0.21 | 0.12 | 0.04 |
 
 A hint's guess is the tile least likely to hold a mine, which is the one the
@@ -375,11 +374,11 @@ seeking out.
 **Economy.** For the `fallible` agent on cautious paths with hints, the
 `economy` test compares buying everything with skipping each item in turn
 (`--skip-buy`): each of hint charges, healing and the shop relic raises floors
-cleared, by at least 0.05 floors per purchase (about 0.15, 0.11 and 0.08 on
-base seed 0). Every shop visit buys something, and about half leave wanting
-something they couldn't afford. Healing and relics are bought in few runs, so
-their gain per purchase varies with the base seed: the relic's is about 0.045
-on base seeds 1 and 2.
+cleared by at least 0.05 floors per purchase, on each of base seeds 0, 1 and
+2 (hint charges about 0.13, healing 0.07 to 0.11, the relic 0.07 to 0.10).
+Every shop visit buys something, and about 63% leave wanting something they
+couldn't afford. Shop relics come as often on every floor: when they came
+mostly on floors 4 and 5, too few floors were left for them to pay off.
 
 `cargo test --release -p mineswept-sim -- --ignored` checks the tuning
 target (`difficulty`): the `solver` with cautious paths wins 45% to 55% of
@@ -387,7 +386,8 @@ these runs, and the `rules` agent with random paths ends more than half of
 them on floors 1 to 4. It also checks that cautious paths enter at most three
 quarters as many elites as random ones (`scouting_pays`), and the economy
 targets above, with the `solver`'s cautious paths winning at least 20 points
-more than random ones (`economy`).
+more than random ones (`economy`). The `economy` targets must hold on base
+seeds 0, 1 and 2, each on its own.
 
 ## Runs
 
@@ -445,8 +445,9 @@ safe in any case: shops are never elites.)
   charges at 15 gold and 1 healing at 20. `RunAction::Buy` is refused,
   changing nothing, outside an open shop, for an item sold out, at full
   health for healing, or without the gold. Entering the next room closes
-  the shop. A shop on floor `f` (2 to 5) stocks a relic with chance
-  (`f` - 1) in 5, drawn among those the run doesn't own, at 30 gold.
+  the shop. Each shop stocks a relic with chance 50%
+  (`relics::SHOP_RELIC_CHANCE`), drawn among those the run doesn't own, at
+  30 gold.
 - **Relics:** winning an elite's board, except on floor 6, offers up to 3
   relics the run doesn't own (`RunEvent::RelicsOffered`), after its gold;
   `RunAction::TakeRelic` takes one, and entering the next room drops the

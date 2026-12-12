@@ -1347,18 +1347,33 @@ mod tests {
     /// average, for the item to pay.
     const PAYS: f64 = 0.05;
 
-    /// The economy targets (the `run` spec's "Economy targets"): run in
-    /// release with `cargo test --release -p mineswept-sim -- --ignored economy`.
+    /// The economy targets (the `run` spec's "Economy targets"), on base
+    /// seeds 0, 1 and 2: run in release with
+    /// `cargo test --release -p mineswept-sim -- --ignored economy`.
     #[test]
-    #[ignore = "plays 12,000 runs: release builds only"]
+    #[ignore = "plays 36,000 runs: release builds only"]
     fn economy() {
+        let failures: Vec<String> = [0, 1, 2]
+            .into_iter()
+            .flat_map(|base_seed| {
+                economy_misses(base_seed)
+                    .into_iter()
+                    .map(move |miss| format!("base seed {base_seed}: {miss}"))
+            })
+            .collect();
+        assert!(failures.is_empty(), "{}", failures.join("; "));
+    }
+
+    /// The economy targets missed on 2,000 runs from `base_seed`, printing
+    /// each measure.
+    fn economy_misses(base_seed: u64) -> Vec<String> {
         let fallible = |skip| {
             run_runs(
                 AgentKind::Fallible,
                 PathKind::Cautious,
                 RunOptions { hints: true, skip },
                 2_000,
-                0,
+                base_seed,
             )
         };
         let all = fallible(Skip::NONE);
@@ -1370,7 +1385,7 @@ mod tests {
             let bought = all.mean_bought(item);
             let each = if bought > 0.0 { gain / bought } else { 0.0 };
             println!(
-                "buying {}: {gain:+.3} floors per run, {bought:.2} bought per run, {each:+.3} floors each",
+                "seed {base_seed} buying {}: {gain:+.3} floors per run, {bought:.2} bought per run, {each:+.3} floors each",
                 item_name(item)
             );
             if gain <= 0.0 || each < PAYS {
@@ -1380,10 +1395,18 @@ mod tests {
                 ));
             }
         }
-        let solver = |path| run_runs(AgentKind::Solver, path, RunOptions::default(), 2_000, 0);
+        let solver = |path| {
+            run_runs(
+                AgentKind::Solver,
+                path,
+                RunOptions::default(),
+                2_000,
+                base_seed,
+            )
+        };
         let gap = solver(PathKind::Cautious).win_rate() - solver(PathKind::Random).win_rate();
         println!(
-            "scouting: cautious wins {:+.1} points over random",
+            "seed {base_seed} scouting: cautious wins {:+.1} points over random",
             gap * 100.0
         );
         if gap < 0.20 {
@@ -1394,7 +1417,7 @@ mod tests {
         }
         let (buying, wanting) = (all.buying_share(), all.wanting_share());
         println!(
-            "shops: {:.1}% of visits buy, {:.1}% leave wanting",
+            "seed {base_seed} shops: {:.1}% of visits buy, {:.1}% leave wanting",
             buying * 100.0,
             wanting * 100.0
         );
@@ -1405,7 +1428,7 @@ mod tests {
                 wanting * 100.0
             ));
         }
-        assert!(failures.is_empty(), "{}", failures.join("; "));
+        failures
     }
 
     /// The difficulty target: run in release with
