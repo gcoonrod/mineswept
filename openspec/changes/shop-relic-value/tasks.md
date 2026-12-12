@@ -59,7 +59,9 @@
 - [x] 5.2 Run `scripts/ci.sh` and `cargo test --release -p mineswept-sim -- --ignored`. Play a scripted run (`cargo dev` with `MINESWEPT_SCRIPT`) to a floor-2 or floor-3 shop that stocks a relic, buy it with `buy:relic`, and check that `dump` and the HUD show it owned.
 
   `scripts/ci.sh`: all checks passed. Ignored tests: 3 passed in 115 s. Scripted run, seed 12: `solve enter:3 solve hud buy:relic dump hud`. The floor-2 shop stocks Compass; buying it takes the gold from 36 to 6, `dump` shows `relic Compass (sold)` and `relics: Compass`, and the HUD lists Compass. Seeds 1, 8 and 9's floor-2 shops stock none, as a 50% chance allows.
-- [ ] 5.3 Push `feature/shop-relic-value` and open a pull request into `develop`. Verify that all three CI jobs pass, and record the results here.
+- [x] 5.3 Push `feature/shop-relic-value` and open a pull request into `develop`. Verify that all three CI jobs pass, and record the results here.
+
+  PR #18 (e4abcbd): fmt and clippy passed in 36 s, test in 2m08s, web build in 47 s. Greptile approved with no comments.
 
 ## Workflow follow-up
 
