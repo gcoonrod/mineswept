@@ -812,3 +812,30 @@ mod surviving_mine_hits {
         }
     }
 }
+
+#[test]
+fn owners_can_ask_where_mines_are() {
+    for seed in 0..50 {
+        let config = BoardConfig::new(9, 9, 10);
+        let mut board = Board::new(config, seed).unwrap();
+        let all: Vec<Pos> = (0..9).flat_map(|y| (0..9).map(move |x| p(x, y))).collect();
+        assert!(all.iter().all(|&pos| board.mine_at(pos).is_none()));
+        board.apply(Action::Reveal(p(4, 4))).unwrap();
+        let mines: Vec<Pos> = all
+            .iter()
+            .copied()
+            .filter(|&pos| board.mine_at(pos) == Some(true))
+            .collect();
+        assert_eq!(mines.len(), 10, "seed {seed}");
+        assert_eq!(board.mine_at(p(4, 4)), Some(false));
+        assert_eq!(board.mine_at(p(9, 0)), None);
+        // Revealing one of them loses the board.
+        let events = board.apply(Action::Reveal(mines[0])).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, GameEvent::GameLost { .. })),
+            "seed {seed}"
+        );
+    }
+}

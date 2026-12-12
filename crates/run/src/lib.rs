@@ -14,6 +14,21 @@
 //! [`MineHits::Survive`]). The run is lost when health reaches 0, and won by
 //! clearing a room on the last floor.
 //!
+//! Clearing a room earns gold ([`ROOM_GOLD`], or [`ELITE_GOLD`] for an
+//! elite). The run starts with [`STARTING_HINTS`] hint charges, spent by
+//! [`RunAction::Hint`]; the hint itself comes from the board view.
+//!
+//! Floors 2 to 5 each have a shop room, which the player sees once it is
+//! within two floors above, and two columns either side of, a room they
+//! have entered. A shop room has an ordinary board; once it is won, the
+//! shop opens ([`Stock`]) and sells hint charges and healing for gold
+//! ([`RunAction::Buy`]) until the player moves on.
+//!
+//! Relics ([`Relic`]) are lasting effects. Winning an elite's board offers
+//! a pick of up to three ([`RunAction::TakeRelic`]), and shops sometimes
+//! stock one, more often on deeper floors. The [`relics`] module lists
+//! where each acts.
+//!
 //! Like a board, a run is driven by actions and answers with events, and is
 //! fully reproducible from its seed and the actions played
 //! ([`Run::replay`]). The map, and each room's board seed ([`room_seed`]),
@@ -30,7 +45,7 @@
 //! // Only the room entered is out of the fog.
 //! let map = run.view().map();
 //! assert!(matches!(map.tile(MapPos::new(0, 2)), MapTile::Entered { .. }));
-//! assert_eq!(map.tile(MapPos::new(1, 2)), MapTile::Fogged);
+//! assert!(matches!(map.tile(MapPos::new(1, 2)), MapTile::Fogged { .. }));
 //!
 //! // The first reveal of a board is always safe.
 //! let events = run.apply(RunAction::Board(Action::Reveal(Pos::new(4, 4)))).unwrap();
@@ -50,14 +65,43 @@ use mineswept_core::{
 
 mod chances;
 mod map;
+pub mod relics;
 #[cfg(test)]
 mod tests;
 
 pub use chances::elite_chances;
-pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, room_config};
+pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_shop, room_config};
+pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
 
 /// Health at the start of a run.
-pub const STARTING_HEALTH: u8 = 3;
+pub const STARTING_HEALTH: u8 = BASE_MAX_HEALTH;
+
+/// Hint charges a new shop stocks.
+pub const SHOP_HINTS: u8 = 2;
+
+/// Healings a new shop stocks.
+pub const SHOP_HEALS: u8 = 1;
+
+/// The price of a hint charge in a shop.
+pub const HINT_PRICE: u32 = 15;
+
+/// The price of healing in a shop.
+pub const HEAL_PRICE: u32 = 20;
+
+/// How many floors above a room entered the player sees shops.
+pub const SHOP_SIGHT_FLOORS: usize = 2;
+
+/// How many columns either side of a room entered the player sees shops.
+pub const SHOP_SIGHT_COLUMNS: usize = 2;
+
+/// Hint charges at the start of a run: each [`RunAction::Hint`] spends one.
+pub const STARTING_HINTS: u8 = 2;
+
+/// Gold for clearing an ordinary room.
+pub const ROOM_GOLD: u32 = 18;
+
+/// Gold for clearing an elite room.
+pub const ELITE_GOLD: u32 = 18;
 
 /// The ordinary board of each floor, never easier than the floor before.
 /// Elite rooms are harder: see [`elite_config`]. Tuned with `mineswept-sim
@@ -65,10 +109,10 @@ pub const STARTING_HEALTH: u8 = 3;
 pub const FLOORS: [BoardConfig; 6] = [
     BoardConfig::new(9, 9, 10),
     BoardConfig::new(9, 9, 13),
-    BoardConfig::new(12, 12, 26),
-    BoardConfig::new(16, 16, 47),
-    BoardConfig::new(16, 16, 52),
-    BoardConfig::new(30, 16, 99),
+    BoardConfig::new(12, 12, 27),
+    BoardConfig::new(16, 16, 49),
+    BoardConfig::new(16, 16, 55),
+    BoardConfig::new(30, 16, 106),
 ];
 
 /// Mixed into the run's seed to derive room seeds.
@@ -91,6 +135,83 @@ pub fn room_seed(run_seed: u64, room: MapPos) -> u64 {
     GameRng::new(run_seed ^ ROOM_SALT.wrapping_mul(index.wrapping_add(1))).next_u64()
 }
 
+/// Something a shop sells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShopItem {
+    /// One hint charge.
+    Hint,
+    /// One health, never above the run's maximum.
+    Heal,
+    /// The shop's relic, if it has one: see [`Stock::relic`].
+    Relic,
+}
+
+impl ShopItem {
+    /// Every item, in the order shops list them.
+    pub const ALL: [Self; 3] = [Self::Hint, Self::Heal, Self::Relic];
+
+    /// Its price in gold.
+    #[must_use]
+    pub const fn price(self) -> u32 {
+        match self {
+            Self::Hint => HINT_PRICE,
+            Self::Heal => HEAL_PRICE,
+            Self::Relic => RELIC_PRICE,
+        }
+    }
+}
+
+/// What an open shop has left to sell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stock {
+    /// Hint charges left.
+    pub hints: u8,
+    /// Healings left.
+    pub heals: u8,
+    /// The relic the shop stocked, if any, even once sold.
+    pub relic: Option<Relic>,
+    /// Relics left: 1 until the relic is bought, 0 without one.
+    pub relics: u8,
+}
+
+impl Stock {
+    /// A new shop's stock, before any relic.
+    pub const FULL: Self = Self {
+        hints: SHOP_HINTS,
+        heals: SHOP_HEALS,
+        relic: None,
+        relics: 0,
+    };
+
+    /// A new shop's stock with `relic`.
+    #[must_use]
+    pub const fn with_relic(relic: Option<Relic>) -> Self {
+        Self {
+            relic,
+            relics: if relic.is_some() { 1 } else { 0 },
+            ..Self::FULL
+        }
+    }
+
+    /// How many of `item` are left.
+    #[must_use]
+    pub const fn left(self, item: ShopItem) -> u8 {
+        match item {
+            ShopItem::Hint => self.hints,
+            ShopItem::Heal => self.heals,
+            ShopItem::Relic => self.relics,
+        }
+    }
+
+    const fn take(&mut self, item: ShopItem) {
+        match item {
+            ShopItem::Hint => self.hints -= 1,
+            ShopItem::Heal => self.heals -= 1,
+            ShopItem::Relic => self.relics -= 1,
+        }
+    }
+}
+
 /// Something the player does in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunAction {
@@ -99,15 +220,28 @@ pub enum RunAction {
     /// Leave a cleared room for the room in this column on the next floor,
     /// which must touch it: the same column or one to either side.
     Enter(usize),
+    /// Spend a hint charge on the current room's board. The run only counts
+    /// the charge: the hint itself is a function of the board view, which
+    /// frontends compute (with `mineswept_solver::hint`).
+    Hint,
+    /// Buy an item in the open shop: see [`Stock`].
+    Buy(ShopItem),
+    /// Take one of the relics an elite offers.
+    TakeRelic(Relic),
 }
 
 /// Something that happened in a run as the result of a [`RunAction`].
 ///
 /// For one action the events come in this order: the board's events, each
-/// mine hit followed by the health lost; then [`RunEvent::RoomCleared`] (and
-/// [`RunEvent::RunWon`] on the last floor) if the board was won; and
-/// [`RunEvent::RunLost`] if health reached 0. Losing takes precedence: a
-/// board won by the same action that takes the last health clears nothing.
+/// mine hit followed by the health lost; then, if the board was won,
+/// [`RunEvent::RoomCleared`], [`RunEvent::GoldEarned`], then
+/// [`RunEvent::ShopOpened`] in a shop room, [`RunEvent::RelicsOffered`] in
+/// an elite, or [`RunEvent::RunWon`] on the last floor; and
+/// [`RunEvent::RunLost`] if health reached 0. On a board's first reveal,
+/// Lantern and Detector act after the reveal's events and before the win:
+/// each [`RunEvent::RelicUsed`] is followed by its board events. Charm's
+/// [`RunEvent::RelicUsed`] replaces [`RunEvent::HealthLost`]. Losing takes precedence: a board won by the same action that takes the
+/// last health clears nothing and earns nothing.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEvent {
@@ -137,6 +271,48 @@ pub enum RunEvent {
         /// Its board's seed.
         seed: u64,
     },
+    /// Gold for clearing a room.
+    GoldEarned {
+        /// Gold earned by this room.
+        amount: u32,
+        /// Gold now held.
+        total: u32,
+    },
+    /// A hint charge was spent.
+    HintUsed {
+        /// Charges left.
+        charges: u8,
+    },
+    /// A shop room's board was won, and its shop opened.
+    ShopOpened {
+        /// What it sells.
+        stock: Stock,
+    },
+    /// An elite's board was won, and these relics are offered.
+    RelicsOffered {
+        /// The relics, in the order drawn.
+        relics: Vec<Relic>,
+    },
+    /// A relic was taken, from an offer or a shop; its effect applies now.
+    RelicTaken {
+        /// The relic.
+        relic: Relic,
+    },
+    /// A relic acted: Charm absorbed a mine, or Lantern or Detector set up
+    /// a board. Board events for the relic's reveal or flag follow.
+    RelicUsed {
+        /// The relic.
+        relic: Relic,
+    },
+    /// An item was bought; the view shows its effect.
+    Bought {
+        /// The item.
+        item: ShopItem,
+        /// Gold left.
+        gold: u32,
+        /// The shop's stock left.
+        stock: Stock,
+    },
     /// A room on the last floor was cleared.
     RunWon,
     /// Health reached 0.
@@ -154,6 +330,24 @@ pub enum RunRejection {
     Unreachable,
     /// The run is already won or lost.
     RunOver,
+    /// A hint was asked for with no charges left.
+    NoHintCharges,
+    /// A hint was asked for on a board already won.
+    NothingToHint,
+    /// A purchase was asked for in a room that isn't a shop.
+    NotAShop,
+    /// A purchase was asked for in a shop room whose board isn't won.
+    ShopClosed,
+    /// The shop has none of the item left.
+    SoldOut,
+    /// Healing was asked for at full health.
+    FullHealth,
+    /// The item costs more than the gold held.
+    NotEnoughGold,
+    /// A relic was asked for with no offer open.
+    NoOffer,
+    /// A relic was asked for that the offer doesn't hold.
+    NotOffered,
 }
 
 /// Where a run is.
@@ -176,6 +370,18 @@ pub struct Run {
     path: Vec<MapPos>,
     board: Board,
     health: u8,
+    gold: u32,
+    hint_charges: u8,
+    /// The open shop's stock: set while the current room is a shop whose
+    /// board is won.
+    shop: Option<Stock>,
+    /// The relics owned, in the order taken.
+    relics: Vec<Relic>,
+    /// The open relic offer: set while the current room is an elite whose
+    /// board is won, until a relic is taken.
+    offer: Option<Vec<Relic>>,
+    /// Whether Charm can still absorb a mine on this board.
+    charm_ready: bool,
     status: RunStatus,
 }
 
@@ -191,6 +397,12 @@ impl Run {
             map,
             path: vec![start],
             health: STARTING_HEALTH,
+            gold: 0,
+            hint_charges: STARTING_HINTS,
+            shop: None,
+            relics: Vec::new(),
+            offer: None,
+            charm_ready: true,
             status: RunStatus::InProgress,
         }
     }
@@ -228,6 +440,9 @@ impl Run {
                     .ok_or(RunRejection::Unreachable)?;
                 self.board = room_board(self.seed, &self.map, room);
                 self.path.push(room);
+                self.shop = None;
+                self.offer = None;
+                self.charm_ready = true;
                 Ok(vec![RunEvent::RoomEntered {
                     room,
                     kind: self.map.kind(room),
@@ -236,33 +451,184 @@ impl Run {
                     seed: self.board.seed(),
                 }])
             }
-            RunAction::Board(action) => {
-                let board_events = self.board.apply(action).map_err(RunRejection::Board)?;
-                let mut events = Vec::with_capacity(board_events.len() + 2);
-                for event in board_events {
-                    let hit = matches!(event, GameEvent::MineHit { .. });
-                    events.push(RunEvent::Board(event));
-                    if hit && self.health > 0 {
-                        self.health -= 1;
-                        events.push(RunEvent::HealthLost {
-                            health: self.health,
-                        });
-                    }
+            RunAction::Board(action) => self.play_board(action),
+            RunAction::Hint => {
+                if self.board.status() == BoardStatus::Won {
+                    return Err(RunRejection::NothingToHint);
                 }
-                if self.health == 0 {
-                    self.status = RunStatus::Lost;
-                    events.push(RunEvent::RunLost);
-                } else if self.board.status() == BoardStatus::Won {
-                    let room = self.position();
-                    events.push(RunEvent::RoomCleared { room });
-                    if room.floor + 1 == FLOOR_COUNT {
-                        self.status = RunStatus::Won;
-                        events.push(RunEvent::RunWon);
+                if self.hint_charges == 0 {
+                    return Err(RunRejection::NoHintCharges);
+                }
+                self.hint_charges -= 1;
+                Ok(vec![RunEvent::HintUsed {
+                    charges: self.hint_charges,
+                }])
+            }
+            RunAction::Buy(item) => {
+                self.can_buy(item)?;
+                let Some(stock) = self.shop.as_mut() else {
+                    return Err(RunRejection::ShopClosed);
+                };
+                stock.take(item);
+                let stock = *stock;
+                self.gold -= item.price();
+                let mut events = vec![RunEvent::Bought {
+                    item,
+                    gold: self.gold,
+                    stock,
+                }];
+                match item {
+                    ShopItem::Hint => self.hint_charges += 1,
+                    ShopItem::Heal => self.health += 1,
+                    ShopItem::Relic => {
+                        if let Some(relic) = stock.relic {
+                            events.push(self.take_relic(relic));
+                        }
                     }
                 }
                 Ok(events)
             }
+            RunAction::TakeRelic(relic) => {
+                let offer = self.offer.as_ref().ok_or(RunRejection::NoOffer)?;
+                if !offer.contains(&relic) {
+                    return Err(RunRejection::NotOffered);
+                }
+                self.offer = None;
+                Ok(vec![self.take_relic(relic)])
+            }
         }
+    }
+
+    /// Plays an action on the current room's board: see [`Run::apply`].
+    fn play_board(&mut self, action: Action) -> Result<Vec<RunEvent>, RunRejection> {
+        let first = self.board.status() == BoardStatus::NotStarted;
+        let board_events = self.board.apply(action).map_err(RunRejection::Board)?;
+        let mut events = Vec::with_capacity(board_events.len() + 2);
+        self.push_board_events(board_events, &mut events);
+        if first && self.health > 0 {
+            self.set_up_board(&mut events);
+        }
+        if self.health == 0 {
+            self.status = RunStatus::Lost;
+            events.push(RunEvent::RunLost);
+        } else if self.board.status() == BoardStatus::Won {
+            let room = self.position();
+            events.push(RunEvent::RoomCleared { room });
+            let kind = self.map.kind(room);
+            let amount = match kind {
+                RoomKind::Ordinary | RoomKind::Shop => ROOM_GOLD,
+                RoomKind::Elite => ELITE_GOLD,
+            } + relics::gold_bonus(&self.relics);
+            self.gold += amount;
+            events.push(RunEvent::GoldEarned {
+                amount,
+                total: self.gold,
+            });
+            let last = room.floor + 1 == FLOOR_COUNT;
+            if kind == RoomKind::Shop {
+                let relic = relics::shop_relic(self.seed, room, &self.relics);
+                let stock = Stock::with_relic(relic);
+                self.shop = Some(stock);
+                events.push(RunEvent::ShopOpened { stock });
+            }
+            if kind == RoomKind::Elite && !last {
+                let offered = relics::offer(self.seed, room, &self.relics);
+                if !offered.is_empty() {
+                    self.offer = Some(offered.clone());
+                    events.push(RunEvent::RelicsOffered { relics: offered });
+                }
+            }
+            if last {
+                self.status = RunStatus::Won;
+                events.push(RunEvent::RunWon);
+            }
+        }
+        Ok(events)
+    }
+
+    /// Adds `relic` to those owned and applies what it does when taken.
+    fn take_relic(&mut self, relic: Relic) -> RunEvent {
+        self.relics.push(relic);
+        match relic {
+            Relic::Heart => self.health += 1,
+            Relic::Satchel => self.hint_charges += relics::SATCHEL_HINTS,
+            _ => {}
+        }
+        RunEvent::RelicTaken { relic }
+    }
+
+    /// Wraps a board's events, charging health for each mine hit unless
+    /// Charm absorbs it.
+    fn push_board_events(&mut self, board_events: Vec<GameEvent>, events: &mut Vec<RunEvent>) {
+        for event in board_events {
+            let hit = matches!(event, GameEvent::MineHit { .. });
+            events.push(RunEvent::Board(event));
+            if !hit || self.health == 0 {
+                continue;
+            }
+            if self.charm_ready && self.relics.contains(&Relic::Charm) {
+                self.charm_ready = false;
+                events.push(RunEvent::RelicUsed {
+                    relic: Relic::Charm,
+                });
+            } else {
+                self.health -= 1;
+                events.push(RunEvent::HealthLost {
+                    health: self.health,
+                });
+            }
+        }
+    }
+
+    /// After a board's first reveal: Lantern reveals a safe tile, then
+    /// Detector flags a mine, while the board is in play.
+    fn set_up_board(&mut self, events: &mut Vec<RunEvent>) {
+        let room = self.position();
+        for (relic, draw) in [
+            (Relic::Lantern, relics::Draw::Lantern),
+            (Relic::Detector, relics::Draw::Detector),
+        ] {
+            if !self.relics.contains(&relic) || self.board.status() != BoardStatus::InProgress {
+                continue;
+            }
+            let rng = relics::draw_rng(self.seed, room, draw);
+            let action = match relic {
+                Relic::Lantern => relics::lantern_tile(&self.board, rng).map(Action::Reveal),
+                _ => relics::detector_tile(&self.board, rng).map(Action::ToggleFlag),
+            };
+            let Some(action) = action else {
+                continue;
+            };
+            let Ok(board_events) = self.board.apply(action) else {
+                continue;
+            };
+            events.push(RunEvent::RelicUsed { relic });
+            self.push_board_events(board_events, events);
+        }
+    }
+
+    /// Whether [`RunAction::Buy`] of `item` would be accepted, and if not,
+    /// the first reason in this order: the room isn't a shop, its board
+    /// isn't won, the item is sold out, healing at full health, or too
+    /// little gold. A finished run refuses with [`RunRejection::RunOver`].
+    fn can_buy(&self, item: ShopItem) -> Result<(), RunRejection> {
+        if self.status != RunStatus::InProgress {
+            return Err(RunRejection::RunOver);
+        }
+        if self.map.kind(self.position()) != RoomKind::Shop {
+            return Err(RunRejection::NotAShop);
+        }
+        let stock = self.shop.ok_or(RunRejection::ShopClosed)?;
+        if stock.left(item) == 0 {
+            return Err(RunRejection::SoldOut);
+        }
+        if item == ShopItem::Heal && self.health >= relics::max_health(&self.relics) {
+            return Err(RunRejection::FullHealth);
+        }
+        if self.gold < item.price() {
+            return Err(RunRejection::NotEnoughGold);
+        }
+        Ok(())
     }
 
     /// The current room.
@@ -314,6 +680,37 @@ impl<'a> RunView<'a> {
         self.run.health
     }
 
+    /// Gold held.
+    #[must_use]
+    pub const fn gold(&self) -> u32 {
+        self.run.gold
+    }
+
+    /// Hint charges left.
+    #[must_use]
+    pub const fn hint_charges(&self) -> u8 {
+        self.run.hint_charges
+    }
+
+    /// The most health the run can have: healing stops there.
+    #[must_use]
+    pub fn max_health(&self) -> u8 {
+        relics::max_health(&self.run.relics)
+    }
+
+    /// The relics owned, in the order taken.
+    #[must_use]
+    pub fn relics(&self) -> &'a [Relic] {
+        &self.run.relics
+    }
+
+    /// The open relic offer: `Some` after an elite's board is won, until a
+    /// relic is taken or the player moves on.
+    #[must_use]
+    pub fn offer(&self) -> Option<&'a [Relic]> {
+        self.run.offer.as_deref()
+    }
+
     /// The current room's floor, 0-based.
     #[must_use]
     pub fn floor(&self) -> usize {
@@ -349,18 +746,41 @@ impl<'a> RunView<'a> {
     pub const fn board(&self) -> BoardView<'a> {
         self.run.board.view()
     }
+
+    /// The open shop's stock: `Some` while the current room is a shop whose
+    /// board is won.
+    #[must_use]
+    pub const fn shop(&self) -> Option<Stock> {
+        self.run.shop
+    }
+
+    /// Whether buying `item` now would be accepted.
+    ///
+    /// # Errors
+    ///
+    /// The [`RunRejection`] that [`RunAction::Buy`] would give.
+    pub fn can_buy(&self, item: ShopItem) -> Result<(), RunRejection> {
+        self.run.can_buy(item)
+    }
 }
 
 /// What the player can see of a map position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapTile {
-    /// Neither entered nor scouted: its kind and danger number are hidden.
-    Fogged,
+    /// Neither entered nor scouted: its kind and danger number are hidden,
+    /// unless it is a shop in sight.
+    Fogged {
+        /// Whether it is a known shop ([`MapView::known_shop`]).
+        shop: bool,
+    },
     /// Not entered, but next to an entered room on the side that room
-    /// scouts ([`Map::scouted`]): its danger number shows, its kind does not.
+    /// scouts ([`Map::scouted`]): its danger number shows, its kind does
+    /// not, unless it is a shop in sight.
     Scouted {
         /// How many of its neighbours on the map are elites.
         danger: u8,
+        /// Whether it is a known shop ([`MapView::known_shop`]).
+        shop: bool,
     },
     /// Entered at some point in the run, the current room included.
     Entered {
@@ -373,8 +793,8 @@ pub enum MapTile {
 
 /// A read-only view of a run's map, exposing only what the player may see:
 /// every position, the current room and where it leads, the kind and
-/// danger number of the rooms entered, and the danger number of the rooms
-/// they scouted.
+/// danger number of the rooms entered, the danger number of the rooms
+/// they scouted, and the shops in sight.
 #[derive(Debug, Clone, Copy)]
 pub struct MapView<'a> {
     run: &'a Run,
@@ -400,22 +820,58 @@ impl MapView<'_> {
     }
 
     /// What the player can see of `pos`: entered, scouted by an entered
-    /// room, or fogged. Positions off the map read as fogged.
+    /// room, or fogged, with known shops marked. Positions off the map read
+    /// as fogged.
     #[must_use]
     pub fn tile(&self, pos: MapPos) -> MapTile {
         let map = &self.run.map;
+        let shop = self.known_shop(pos);
         if self.run.path.contains(&pos) {
             MapTile::Entered {
                 kind: map.kind(pos),
                 danger: map.danger(pos),
             }
-        } else if pos.on_map() && self.run.path.iter().any(|&room| map.scouted(room) == pos) {
+        } else if pos.on_map() && self.scouted(pos) {
             MapTile::Scouted {
                 danger: map.danger(pos),
+                shop,
             }
         } else {
-            MapTile::Fogged
+            MapTile::Fogged { shop }
         }
+    }
+
+    /// Whether an entered room scouts `pos`: it is on that room's scout
+    /// side, or, with Spyglass, on either side.
+    fn scouted(self, pos: MapPos) -> bool {
+        let both = relics::scouts_both_sides(&self.run.relics);
+        self.run.path.iter().any(|&room| {
+            self.run.map.scouted(room) == pos
+                || (both && room.floor == pos.floor && room.column.abs_diff(pos.column) == 1)
+        })
+    }
+
+    /// Whether the player sees whether `pos` is a shop: it is on a floor
+    /// with a shop, at most [`SHOP_SIGHT_FLOORS`] above (three with Compass)
+    /// and [`SHOP_SIGHT_COLUMNS`] either side of a room entered.
+    #[must_use]
+    pub fn in_shop_sight(&self, pos: MapPos) -> bool {
+        let floors = relics::shop_sight_floors(&self.run.relics);
+        pos.on_map()
+            && has_shop(pos.floor)
+            && self.run.path.iter().any(|room| {
+                room.floor < pos.floor
+                    && pos.floor <= room.floor + floors
+                    && room.column.abs_diff(pos.column) <= SHOP_SIGHT_COLUMNS
+            })
+    }
+
+    /// Whether `pos` is a shop the player knows of: in sight, or entered.
+    #[must_use]
+    pub fn known_shop(&self, pos: MapPos) -> bool {
+        pos.on_map()
+            && self.run.map.kind(pos) == RoomKind::Shop
+            && (self.in_shop_sight(pos) || self.run.path.contains(&pos))
     }
 
     /// The rooms [`RunAction::Enter`] accepts from the current room once it

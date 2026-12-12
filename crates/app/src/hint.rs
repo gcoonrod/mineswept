@@ -3,6 +3,7 @@
 //! `mineswept-solver`; this module only shows it.
 
 use bevy::prelude::*;
+use mineswept_run::RunRejection;
 use mineswept_solver::{Hint, HintKind, hint};
 
 use crate::game::Game;
@@ -16,14 +17,17 @@ pub const HINT_WRONG_FLAG: Color = Color::srgb(0.85, 0.35, 0.75);
 /// Frame colour for the safest guess.
 pub const HINT_GUESS: Color = Color::srgb(0.95, 0.75, 0.25);
 
-/// The hint on screen, and how many hints the current run (or single board)
-/// has used.
+/// The hint on screen, how many hints the current single board has used,
+/// and whether the run just ran out of hint charges.
 #[derive(Resource, Debug, Default)]
 pub struct Hints {
     /// Shown until the next action, a new room or a new run.
     pub shown: Option<Hint>,
-    /// Hints given in the current run, or on the current single board.
+    /// Hints given on the current single board. Runs count charges instead.
     pub used: u32,
+    /// H was pressed in a run with no charges left; shown until the next
+    /// action, a new room or a new run.
+    pub out_of_charges: bool,
 }
 
 /// The frame drawn behind the hinted tile, showing in the gap around it.
@@ -35,7 +39,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, spawn_frame)
         .add_systems(OnExit(AppState::Playing), |mut hints: ResMut<Hints>| {
             // Leaving the board (for the map or the end) ends its hint.
-            hints.shown = None;
+            clear_hint(&mut hints);
         })
         .add_systems(
             Update,
@@ -62,24 +66,46 @@ fn spawn_frame(mut commands: Commands) {
 }
 
 /// H shows the hint for the board as it is now. Asking again before
-/// anything changes shows the same hint and doesn't count twice.
-pub fn hint_on_key(keys: Res<ButtonInput<KeyCode>>, game: Res<Game>, mut hints: ResMut<Hints>) {
-    if !keys.just_pressed(KeyCode::KeyH) {
-        return;
+/// anything changes shows the same hint and costs nothing. In a run a new
+/// hint spends a charge; with none left, no hint is shown.
+pub fn hint_on_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut game: ResMut<Game>,
+    mut hints: ResMut<Hints>,
+) {
+    if keys.just_pressed(KeyCode::KeyH) {
+        press_hint(&mut game, &mut hints);
     }
+}
+
+/// What pressing H does: see [`hint_on_key`].
+fn press_hint(game: &mut Game, hints: &mut Hints) {
     let Some(next) = hint(game.board_view()) else {
         return;
     };
-    if hints.shown != Some(next) {
-        hints.shown = Some(next);
-        hints.used += 1;
+    if hints.shown == Some(next) {
+        return;
     }
+    match game.use_hint() {
+        Ok(()) => {
+            hints.shown = Some(next);
+            hints.used += 1;
+        }
+        Err(RunRejection::NoHintCharges) => hints.out_of_charges = true,
+        Err(rejection) => debug!("hint refused: {rejection:?}"),
+    }
+}
+
+/// Clears the hint shown and the out-of-charges notice.
+fn clear_hint(hints: &mut Hints) {
+    hints.shown = None;
+    hints.out_of_charges = false;
 }
 
 /// Any action, even a refused one, clears the hint.
 fn clear_on_action(mut actions: MessageReader<PlayerAction>, mut hints: ResMut<Hints>) {
     if actions.read().count() > 0 {
-        hints.shown = None;
+        clear_hint(&mut hints);
     }
 }
 
@@ -157,5 +183,62 @@ mod tests {
         assert_eq!(percent(0.126), "13%");
         assert_eq!(percent(1.0 / 3.0), "33%");
         assert_eq!(percent(0.996), ">99%");
+    }
+
+    fn charges(game: &Game) -> u8 {
+        game.run_view().unwrap().hint_charges()
+    }
+
+    /// The hint key's rules in a run: a new hint spends a charge, the same
+    /// hint again is free, an action clears it, and with no charges left
+    /// nothing is shown until the notice is cleared.
+    #[test]
+    fn hint_key_in_a_run() {
+        let mut game = Game::new(None, 0);
+        let mut hints = Hints::default();
+
+        press_hint(&mut game, &mut hints);
+        assert!(hints.shown.is_some());
+        assert_eq!(charges(&game), 1);
+        press_hint(&mut game, &mut hints);
+        assert_eq!(charges(&game), 1, "the same hint again is free");
+
+        // After an action, the next hint is new and costs a charge.
+        let shown = hints.shown.unwrap();
+        game.act(mineswept_core::Action::Reveal(shown.pos)).unwrap();
+        clear_hint(&mut hints);
+        press_hint(&mut game, &mut hints);
+        assert!(hints.shown.is_some());
+        assert_eq!(charges(&game), 0);
+
+        game.act(mineswept_core::Action::Reveal(hints.shown.unwrap().pos))
+            .unwrap();
+        clear_hint(&mut hints);
+        press_hint(&mut game, &mut hints);
+        assert_eq!(hints.shown, None);
+        assert!(hints.out_of_charges);
+        assert_eq!(charges(&game), 0);
+
+        clear_hint(&mut hints);
+        assert!(!hints.out_of_charges);
+    }
+
+    #[test]
+    fn hint_key_on_a_single_board_is_free() {
+        let mut game = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 0);
+        let mut hints = Hints::default();
+        let mut presses = 0;
+        while presses < 4 && game.board_view().status() == mineswept_core::BoardStatus::InProgress
+            || presses == 0
+        {
+            press_hint(&mut game, &mut hints);
+            presses += 1;
+            let shown = hints.shown.expect("always a hint");
+            game.act(mineswept_core::Action::Reveal(shown.pos)).unwrap();
+            clear_hint(&mut hints);
+        }
+        assert_eq!(hints.used, presses, "every hint counted, none refused");
+        assert!(presses > 1);
+        assert!(!hints.out_of_charges);
     }
 }

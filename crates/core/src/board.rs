@@ -181,6 +181,30 @@ impl Board {
         self.status
     }
 
+    /// Whether `pos` holds a mine, for the code that owns the board, such as
+    /// a run applying a relic. `None` before the first reveal places the
+    /// mines, and for positions off the board.
+    ///
+    /// Players and agents get only [`Board::view`], which never offers this.
+    ///
+    /// ```
+    /// use mineswept_core::{Action, Board, BoardConfig, Pos};
+    ///
+    /// let mut board = Board::new(BoardConfig::new(9, 9, 10), 42).unwrap();
+    /// assert_eq!(board.mine_at(Pos::new(4, 4)), None);
+    /// board.apply(Action::Reveal(Pos::new(4, 4))).unwrap();
+    /// assert_eq!(board.mine_at(Pos::new(4, 4)), Some(false));
+    /// assert_eq!(board.mine_at(Pos::new(9, 0)), None);
+    /// ```
+    #[must_use]
+    pub fn mine_at(&self, pos: Pos) -> Option<bool> {
+        if self.status == BoardStatus::NotStarted {
+            return None;
+        }
+        let index = self.index(pos).ok()?;
+        Some(self.tiles[index].mine)
+    }
+
     /// What the player may see. Hidden mines stay hidden until the game ends.
     ///
     /// ```

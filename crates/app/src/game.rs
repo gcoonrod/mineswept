@@ -4,12 +4,13 @@
 
 use bevy::prelude::*;
 use mineswept_core::{Action, Board, BoardConfig, BoardView};
-use mineswept_run::{Run, RunAction, RunEvent, RunView};
+use mineswept_run::{Relic, Run, RunAction, RunEvent, RunRejection, RunView, ShopItem};
 
 /// A run, or a single board.
 #[derive(Debug, Clone)]
 pub enum Play {
-    Run(Run),
+    /// Boxed: a run is several times the size of a board.
+    Run(Box<Run>),
     Board(Board),
 }
 
@@ -24,7 +25,7 @@ impl Game {
     /// size when one is given.
     pub fn new(single_board: Option<BoardConfig>, seed: u64) -> Self {
         let play = match single_board {
-            None => Play::Run(Run::new(seed)),
+            None => Play::Run(Box::new(Run::new(seed))),
             Some(config) => {
                 Play::Board(Board::new(config, seed).expect("board settings are validated"))
             }
@@ -77,6 +78,46 @@ impl Game {
                 .apply(RunAction::Enter(column))
                 .map_err(|rejection| format!("{rejection:?}")),
             Play::Board(_) => Err("a single board has no rooms".into()),
+        }
+    }
+
+    /// Buys `item` in the run's open shop.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it, or that a single board has no shops.
+    pub fn buy(&mut self, item: ShopItem) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::Buy(item))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(_) => Err("a single board has no shops".into()),
+        }
+    }
+
+    /// Takes `relic` from the run's open offer.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it, or that a single board has no relics.
+    pub fn take_relic(&mut self, relic: Relic) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::TakeRelic(relic))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(_) => Err("a single board has no relics".into()),
+        }
+    }
+
+    /// Spends a hint charge in a run. Single boards have free hints.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it: no charges left, or nothing to hint.
+    pub fn use_hint(&mut self) -> Result<(), RunRejection> {
+        match &mut self.play {
+            Play::Run(run) => run.apply(RunAction::Hint).map(drop),
+            Play::Board(_) => Ok(()),
         }
     }
 
@@ -162,5 +203,19 @@ mod tests {
         assert!(matches!(events[0], RunEvent::RoomEntered { .. }));
         assert_eq!(game.run_view().unwrap().position(), MapPos::new(1, 3));
         assert_eq!(game.board_view().status(), BoardStatus::NotStarted);
+    }
+
+    #[test]
+    fn hints_spend_charges_only_in_runs() {
+        let mut run = Game::new(None, 3);
+        assert_eq!(run.use_hint(), Ok(()));
+        assert_eq!(run.use_hint(), Ok(()));
+        assert_eq!(run.use_hint(), Err(RunRejection::NoHintCharges));
+        assert_eq!(run.run_view().unwrap().hint_charges(), 0);
+
+        let mut board = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 3);
+        for _ in 0..5 {
+            assert_eq!(board.use_hint(), Ok(()));
+        }
     }
 }

@@ -17,15 +17,15 @@ pub mod replay;
 mod runs;
 
 pub use agent::{AGENT_SALT, Agent, Move, agent_rng};
-pub use agents::{AgentKind, RandomAgent, RulesAgent, SolverAgent};
+pub use agents::{AgentKind, FallibleAgent, RandomAgent, RulesAgent, SolverAgent};
 pub use batch::{BatchReport, KEPT_LOSSES, run_batch, wilson_interval};
 pub use game::{
     Abandoned, Boards, GameRecord, NoGuessResult, Outcome, action_limit, play, play_boards,
 };
 pub use replay::{Ending, Replay, record_text};
 pub use runs::{
-    CautiousPath, PathKind, PathPolicy, RandomPath, RunAbandoned, RunBatchReport, RunOutcome,
-    RunRecord, play_run, run_runs,
+    CautiousPath, PathKind, PathPolicy, RandomPath, RunAbandoned, RunBatchReport, RunOptions,
+    RunOutcome, RunRecord, Skip, item_from_name, item_name, play_run, run_runs,
 };
 
 use mineswept_core::BoardConfig;

@@ -408,6 +408,33 @@ mod tests {
         assert_eq!(flow(&RunEvent::RunWon, true), Flow::End(true));
         assert_eq!(flow(&RunEvent::RunLost, true), Flow::End(false));
         assert_eq!(flow(&RunEvent::HealthLost { health: 2 }, true), Flow::Stay);
+        let gold = RunEvent::GoldEarned {
+            amount: 10,
+            total: 10,
+        };
+        assert_eq!(flow(&gold, true), Flow::Stay);
+        assert_eq!(flow(&RunEvent::HintUsed { charges: 1 }, true), Flow::Stay);
+        let stock = mineswept_run::Stock::FULL;
+        assert_eq!(flow(&RunEvent::ShopOpened { stock }, true), Flow::Stay);
+        for event in [
+            RunEvent::RelicsOffered {
+                relics: vec![mineswept_run::Relic::Heart],
+            },
+            RunEvent::RelicTaken {
+                relic: mineswept_run::Relic::Heart,
+            },
+            RunEvent::RelicUsed {
+                relic: mineswept_run::Relic::Charm,
+            },
+        ] {
+            assert_eq!(flow(&event, true), Flow::Stay);
+        }
+        let bought = RunEvent::Bought {
+            item: mineswept_run::ShopItem::Hint,
+            gold: 5,
+            stock,
+        };
+        assert_eq!(flow(&bought, true), Flow::Stay);
         let entered = RunEvent::RoomEntered {
             room,
             kind: mineswept_run::RoomKind::Ordinary,
