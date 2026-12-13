@@ -63,7 +63,7 @@ A run SHALL start with 3 health, which is also its maximum; Heart raises both by
 - **THEN** healing is refused as full health
 
 ### Requirement: Moving on
-When the current room's board is won, the room SHALL be cleared, and the player SHALL be able to move on to a room reachable from it on the next floor, by naming its column. Moving on before the room is cleared, or to a room that is not reachable, SHALL be refused. Clearing a room on the last floor SHALL win the run.
+When the current room's board is won, the room SHALL be cleared; an encounter room, which has no board, SHALL be cleared as soon as it is entered. Once the current room is cleared, the player SHALL be able to move on to a room reachable from it on the next floor, by naming its column. Moving on SHALL close any open shop, relic offer or encounter. Moving on before the room is cleared, or to a room that is not reachable, SHALL be refused. Clearing a room on the last floor SHALL win the run.
 
 #### Scenario: Next room
 - **WHEN** the player wins the first room's board and then moves on to column 3 of the second floor
@@ -80,6 +80,10 @@ When the current room's board is won, the room SHALL be cleared, and the player 
 #### Scenario: Last room
 - **WHEN** the player wins the board of a room on the last floor
 - **THEN** the run reports the room cleared and the run won
+
+#### Scenario: Into an encounter room
+- **WHEN** the player moves on into an encounter room
+- **THEN** the run reports that room entered, with its kind, its danger number and no board, then the room cleared
 
 ### Requirement: Finished runs accept no actions
 A run that is won or lost SHALL refuse every action, with a reason, and SHALL not change.
@@ -137,7 +141,7 @@ A run SHALL start with 2 hint charges. Using a hint SHALL be a run action that s
 - **THEN** the run refuses it and keeps its charges
 
 ### Requirement: Gold
-A run SHALL start with 0 gold. Clearing a room SHALL earn 18 gold, an elite room included, on every floor including the last. The run SHALL report each amount earned and the new total.
+A run SHALL start with 0 gold. Clearing a room with a board SHALL earn 18 gold, an elite room included, on every floor including the last. Encounter rooms SHALL earn no room gold; their options may give gold. The run SHALL report each amount earned and the new total.
 
 #### Scenario: Clearing rooms
 - **WHEN** a run clears its first room, then an elite on the second floor
@@ -146,6 +150,10 @@ A run SHALL start with 0 gold. Clearing a room SHALL earn 18 gold, an elite room
 #### Scenario: A lost board earns nothing
 - **WHEN** the run is lost on a board
 - **THEN** its gold stays what it was before that board
+
+#### Scenario: Encounter rooms earn no room gold
+- **WHEN** the player owning Purse enters an encounter room and moves on without choosing
+- **THEN** no gold is earned
 
 ### Requirement: Shops
 When a shop room's board is won, its shop SHALL open, after the room's gold is earned. A new shop SHALL stock 2 hint charges at 15 gold each, 1 healing at 20 gold, which restores 1 health, and sometimes a relic (see Shop relic stock). A purchase SHALL spend the price, apply the item, and remove it from the stock. Buying SHALL be refused, changing nothing, when the room is not a shop, its board is not won, the item is sold out, the gold is short, or healing is bought at full health.
@@ -287,3 +295,10 @@ A new shop SHALL stock one relic, at 30 gold, with a chance of 50% on each of fl
 #### Scenario: Same seed, same shop
 - **WHEN** two runs of the same seed open the same shop with the same relics owned
 - **THEN** both shops stock the same relic, or both none
+
+### Requirement: Encounter view
+The run view SHALL say whether the current room has a board, and SHALL expose the open encounter, if any: its kind, and its options with whether each can be chosen now. In a room without a board, the view SHALL give no board.
+
+#### Scenario: Reading an encounter
+- **WHEN** a frontend reads the view of a run that just entered a rest with full health
+- **THEN** it reads no board, and an open rest whose one option, resting, cannot be chosen
