@@ -76,7 +76,7 @@ pub struct RowLook {
 pub const fn item_name(item: ShopItem) -> &'static str {
     match item {
         ShopItem::Hint => "Hint charge",
-        ShopItem::Heal => "Healing +1",
+        ShopItem::Heal => "Full healing",
         ShopItem::Relic => "Relic",
     }
 }
@@ -342,7 +342,7 @@ mod tests {
                 ),
                 (
                     PanelChoice::Buy(ShopItem::Heal),
-                    plain("Healing +1   20 gold   1 left", false)
+                    plain("Full healing   20 gold   1 left", false)
                 ),
             ]
         );

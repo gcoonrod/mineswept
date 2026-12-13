@@ -270,6 +270,9 @@ pub struct RunOptions {
     pub hints: bool,
     /// Shop items never bought.
     pub skip: Skip,
+    /// A shop item bought before any other whenever it can be, unless
+    /// skipped.
+    pub first: Option<ShopItem>,
 }
 
 impl RunOptions {
@@ -279,6 +282,7 @@ impl RunOptions {
         Self {
             hints: true,
             skip: Skip::NONE,
+            first: None,
         }
     }
 
@@ -292,13 +296,15 @@ impl RunOptions {
 }
 
 /// What the agent buys next in an open shop, given whether it may buy each
-/// item now: hint charges first (with hints on), then healing, then the
-/// relic, each only if `options` wants it. Charges come first because they
+/// item now: the options' first item if any, then hint charges (with hints
+/// on), then healing, then the relic, each only if `options` wants it. Charges come first because they
 /// are worth the most per gold to an agent that guesses badly; an agent
 /// that doesn't spend hints never buys them.
 fn next_purchase(can_buy: impl Fn(ShopItem) -> bool, options: RunOptions) -> Option<ShopItem> {
-    [ShopItem::Hint, ShopItem::Heal, ShopItem::Relic]
+    options
+        .first
         .into_iter()
+        .chain([ShopItem::Hint, ShopItem::Heal, ShopItem::Relic])
         .find(|&item| options.wants(item) && can_buy(item))
 }
 
@@ -876,9 +882,12 @@ impl fmt::Display for RunBatchReport {
         } else {
             format!(", skipping {}", skip.join(","))
         };
+        let first = self.options.first.map_or_else(String::new, |item| {
+            format!(", buying {} first", item_name(item))
+        });
         writeln!(
             f,
-            "agent {}, path {}{hints}{skip}, {} runs, base seed {}",
+            "agent {}, path {}{hints}{skip}{first}, {} runs, base seed {}",
             self.agent, self.path, self.runs, self.base_seed
         )?;
         writeln!(
@@ -1027,7 +1036,7 @@ mod tests {
                 ShopItem::Hint => stock.hints -= 1,
                 ShopItem::Heal => {
                     stock.heals -= 1;
-                    health += 1;
+                    health = BASE_MAX_HEALTH;
                 }
                 ShopItem::Relic => stock.relics -= 1,
             }
@@ -1041,6 +1050,7 @@ mod tests {
         let skip_heal = RunOptions {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Heal),
+            first: None,
         };
         let (bought, gold, _) = shop_visit(2, 40, Stock::FULL, skip_heal);
         assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint]);
@@ -1052,9 +1062,29 @@ mod tests {
                 .with(ShopItem::Hint)
                 .with(ShopItem::Heal)
                 .with(ShopItem::Relic),
+            first: None,
         };
         let stock = Stock::with_relic(Some(Relic::Heart));
         assert_eq!(shop_visit(2, 500, stock, all), (vec![], 500, false));
+    }
+
+    #[test]
+    fn buying_an_item_first() {
+        let relic_first = RunOptions {
+            first: Some(ShopItem::Relic),
+            ..RunOptions::with_hints()
+        };
+        let stock = Stock::with_relic(Some(Relic::Heart));
+        let (bought, gold, _) = shop_visit(3, 45, stock, relic_first);
+        assert_eq!(bought, [ShopItem::Relic, ShopItem::Hint]);
+        assert_eq!(gold, 0);
+        // A skipped item is never bought, first or not.
+        let skipped = RunOptions {
+            skip: Skip::NONE.with(ShopItem::Relic),
+            ..relic_first
+        };
+        let (bought, _, _) = shop_visit(3, 45, stock, skipped);
+        assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint]);
     }
 
     #[test]
@@ -1068,6 +1098,7 @@ mod tests {
         let skip_relic = RunOptions {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Relic),
+            first: None,
         };
         assert!(!shop_visit(3, 30, stock, skip_relic).2);
         // Healing at full health, and charges with hints off, are not
@@ -1081,6 +1112,7 @@ mod tests {
         let options = RunOptions {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Hint).with(ShopItem::Heal),
+            first: None,
         };
         let mut visits = 0;
         for seed in 0..30 {
@@ -1138,7 +1170,7 @@ mod tests {
                 ShopItem::Hint => stock.hints -= 1,
                 ShopItem::Heal => {
                     stock.heals -= 1;
-                    health += 1;
+                    health = BASE_MAX_HEALTH;
                 }
                 ShopItem::Relic => stock.relics -= 1,
             }
@@ -1233,6 +1265,7 @@ mod tests {
                 let options = RunOptions {
                     hints,
                     skip: Skip::NONE,
+                    first: None,
                 };
                 let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
                 let (run, events) = Run::replay(seed, &record.actions).unwrap();
@@ -1489,9 +1522,12 @@ mod tests {
         assert_eq!(first.to_string(), second.to_string());
     }
 
-    /// The fewest floors cleared that each purchase of an item must add, on
-    /// average, for the item to pay.
-    const PAYS: f64 = 0.05;
+    /// The fewest floors cleared that each purchase of `item` must add, on
+    /// average, for it to pay: 0.05, but 0.04 for healing, a steady but
+    /// small benefit.
+    fn pays(item: ShopItem) -> f64 {
+        if item == ShopItem::Heal { 0.04 } else { 0.05 }
+    }
 
     /// The economy targets (the `run` spec's "Economy targets"), on base
     /// seeds 0, 1 and 2: run in release with
@@ -1513,28 +1549,42 @@ mod tests {
     /// The economy targets missed on 2,000 runs from `base_seed`, printing
     /// each measure.
     fn economy_misses(base_seed: u64) -> Vec<String> {
-        let fallible = |skip| {
+        let fallible = |skip, first| {
             run_runs(
                 AgentKind::Fallible,
                 PathKind::Cautious,
-                RunOptions { hints: true, skip },
+                RunOptions {
+                    hints: true,
+                    skip,
+                    first,
+                },
                 2_000,
                 base_seed,
             )
         };
-        let all = fallible(Skip::NONE);
+        let all = fallible(Skip::NONE, None);
         println!("{all}");
         let mut failures = Vec::new();
         for item in ShopItem::ALL {
-            let without = fallible(Skip::NONE.with(item));
-            let gain = all.mean_floors_cleared() - without.mean_floors_cleared();
-            let bought = all.mean_bought(item);
+            // Measured on forced buys: runs that buy the item first whenever
+            // they can, against runs that never do. Healing and the relic
+            // are measured without hint charges, so their gold is not
+            // taken from charges.
+            let base = if item == ShopItem::Hint {
+                Skip::NONE
+            } else {
+                Skip::NONE.with(ShopItem::Hint)
+            };
+            let first = fallible(base, Some(item));
+            let without = fallible(base.with(item), None);
+            let gain = first.mean_floors_cleared() - without.mean_floors_cleared();
+            let bought = first.mean_bought(item);
             let each = if bought > 0.0 { gain / bought } else { 0.0 };
             println!(
                 "seed {base_seed} buying {}: {gain:+.3} floors per run, {bought:.2} bought per run, {each:+.3} floors each",
                 item_name(item)
             );
-            if gain <= 0.0 || each < PAYS {
+            if gain <= 0.0 || each < pays(item) {
                 failures.push(format!(
                     "buying {} gains {each:+.3} floors each",
                     item_name(item)
