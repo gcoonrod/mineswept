@@ -42,7 +42,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PrimaryWindow, WindowRef};
 use mineswept_core::{Action, BoardStatus, Pos, TileView};
-use mineswept_run::{MapPos, MapTile, Relic, RoomKind, RunView, ShopItem};
+use mineswept_run::{Encounter, MapPos, MapTile, Relic, RoomKind, RunView, ShopItem};
 use mineswept_solver::{HintKind, analyse, hint};
 
 use crate::anim::{EventQueue, RoomPause};
@@ -141,7 +141,10 @@ fn parse_step(token: &str) -> Option<Vec<Op>> {
     if let Some(column) = token.strip_prefix("enter:") {
         return Some(vec![Op::Enter(column.parse().ok()?)]);
     }
-    let choice = if let Some(item) = token.strip_prefix("buy:") {
+    let choice = if let Some(n) = token.strip_prefix("choose:") {
+        let n: usize = n.parse().ok()?;
+        Some(PanelChoice::Choose(n.checked_sub(1)?))
+    } else if let Some(item) = token.strip_prefix("buy:") {
         Some(PanelChoice::Buy(match item {
             "hint" => ShopItem::Hint,
             "heal" => ShopItem::Heal,
@@ -239,6 +242,8 @@ fn map_dump(run: RunView<'_>) -> String {
                         RoomKind::Ordinary => 'o',
                         RoomKind::Elite => 'e',
                         RoomKind::Shop => 'S',
+                        RoomKind::Encounter(Encounter::Rest) => 'r',
+                        RoomKind::Encounter(Encounter::Treasure) => 't',
                     };
                     format!("{kind}{danger}")
                 }
@@ -272,6 +277,9 @@ fn map_dump(run: RunView<'_>) -> String {
     if let Some(offer) = run.offer() {
         lines.push(format!("offer: {}", names(offer)));
     }
+    if let Some(encounter) = run.encounter() {
+        lines.push(format!("encounter: {encounter:?}"));
+    }
     if !run.relics().is_empty() {
         lines.push(format!("relics: {}", names(run.relics())));
     }
@@ -302,7 +310,9 @@ fn board_dump(tiles: &Query<(&Tile, &Shown)>, labels: &Query<&Text2d>, height: u
 /// guess). A hinted tile that is flagged is unflagged first. None once the
 /// board is finished.
 fn solver_moves(game: &Game) -> Vec<Action> {
-    let view = game.board_view();
+    let Some(view) = game.board_view() else {
+        return Vec::new();
+    };
     if matches!(view.status(), BoardStatus::Won | BoardStatus::Lost) {
         return Vec::new();
     }
@@ -470,7 +480,11 @@ fn run_script(
         }
         Op::Dump => info!(
             "{}",
-            board_dump(&tiles, &labels, game.board_view().height())
+            board_dump(
+                &tiles,
+                &labels,
+                game.board_view().map_or(0, |view| view.height())
+            )
         ),
         Op::LogState => info!("state: {:?}", state.get()),
         Op::LogHud => {
@@ -568,6 +582,48 @@ mod tests {
         );
         assert!(parse_script("take:sword").is_err());
         assert!(parse_script("buy:sword").is_err());
+        // Options count from 1.
+        assert_eq!(
+            parse_script("choose:1"),
+            Ok(clicked(PanelChoice::Choose(0)))
+        );
+        assert_eq!(
+            parse_script("choose:2"),
+            Ok(clicked(PanelChoice::Choose(1)))
+        );
+        assert!(parse_script("choose:0").is_err());
+        assert!(parse_script("choose:x").is_err());
+    }
+
+    #[test]
+    fn solve_has_nothing_to_play_without_a_board() {
+        // A run whose first room is solved, then an encounter room entered.
+        for seed in 0..100 {
+            let map = mineswept_run::Map::generate(seed);
+            let Some((column, _)) = map.encounter(1) else {
+                continue;
+            };
+            if column.abs_diff(2) > 1 {
+                continue;
+            }
+            let mut game = Game::new(None, seed);
+            for _ in 0..500 {
+                let moves = solver_moves(&game);
+                if moves.is_empty() {
+                    break;
+                }
+                for action in moves {
+                    let _ = game.act(action);
+                }
+            }
+            if game.enter(column).is_err() {
+                continue; // the solver lost the first room
+            }
+            assert!(game.board_view().is_none());
+            assert_eq!(solver_moves(&game), Vec::new());
+            return;
+        }
+        panic!("no encounter next to the start in 100 seeds");
     }
 
     #[test]
@@ -575,8 +631,9 @@ mod tests {
         // Seed 0: the elite above the start room.
         let mut run = mineswept_run::Run::new(0);
         let clear = |run: &mut mineswept_run::Run| {
-            while run.view().board().status() != BoardStatus::Won {
-                let view = run.view().board();
+            while let Some(view) = run.view().board()
+                && view.status() != BoardStatus::Won
+            {
                 let analysis = analyse(view);
                 let next = analysis
                     .safe_tiles()
@@ -641,6 +698,7 @@ mod tests {
         game.act(Action::Reveal(Pos::new(4, 4))).unwrap();
         let hidden: Vec<Pos> = game
             .board_view()
+            .unwrap()
             .tiles()
             .filter(|&(_, tile)| tile == TileView::Hidden)
             .map(|(at, _)| at)
@@ -655,12 +713,12 @@ mod tests {
             }
             for action in moves {
                 if let Action::Reveal(at) = action {
-                    assert_ne!(game.board_view().tile(at), Some(TileView::Flagged));
+                    assert_ne!(game.board_view().unwrap().tile(at), Some(TileView::Flagged));
                 }
                 let _ = game.act(action);
             }
         }
-        assert_ne!(game.board_view().status(), BoardStatus::InProgress);
+        assert_ne!(game.board_view().unwrap().status(), BoardStatus::InProgress);
     }
 
     #[test]

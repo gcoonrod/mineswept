@@ -108,20 +108,22 @@ enum Flow {
     PauseThenMap,
     /// The run or board is over: `true` for a win.
     End(bool),
-    /// A new room was entered: show its board.
+    /// A new room with a board was entered: show its board.
     EnterRoom,
 }
 
 /// How an event moves the screen flow. On a single board, `GameWon` and
-/// `GameLost` end the game; in a run, the run's own events do.
-fn flow(event: &RunEvent, in_run: bool) -> Flow {
+/// `GameLost` end the game; in a run, the run's own events do. A room
+/// without a board (`has_board` false, for the room the run is in now) is
+/// entered and cleared without leaving the map.
+fn flow(event: &RunEvent, in_run: bool, has_board: bool) -> Flow {
     match event {
         RunEvent::Board(GameEvent::GameWon) if !in_run => Flow::End(true),
         RunEvent::Board(GameEvent::GameLost { .. }) if !in_run => Flow::End(false),
-        RunEvent::RoomCleared { .. } => Flow::PauseThenMap,
+        RunEvent::RoomCleared { .. } if has_board => Flow::PauseThenMap,
         RunEvent::RunWon => Flow::End(true),
         RunEvent::RunLost => Flow::End(false),
-        RunEvent::RoomEntered { .. } => Flow::EnterRoom,
+        RunEvent::RoomEntered { board: Some(_), .. } => Flow::EnterRoom,
         _ => Flow::Stay,
     }
 }
@@ -183,12 +185,15 @@ fn play_events(
         ));
     }
     let in_run = game.run_view().is_some();
+    let board = game.board_view();
     for event in due {
-        let flow = flow(&event, in_run);
-        if flow == Flow::EnterRoom {
+        let flow = flow(&event, in_run, board.is_some());
+        if flow == Flow::EnterRoom
+            && let Some(board) = board
+        {
             // Choices are only made on the map, so the run's board is
             // already this room's.
-            view::spawn_board(&mut tiles.commands, game.board_view());
+            view::spawn_board(&mut tiles.commands, board);
         }
         if let Some(state) = follow(flow, &mut pause, &mut outcome) {
             next_state.set(state);
@@ -388,34 +393,47 @@ mod tests {
     #[test]
     fn single_boards_end_on_their_own_events() {
         let won = RunEvent::Board(GameEvent::GameWon);
-        assert_eq!(flow(&won, false), Flow::End(true));
-        assert_eq!(flow(&won, true), Flow::Stay, "a run's room clears instead");
+        assert_eq!(flow(&won, false, true), Flow::End(true));
+        assert_eq!(
+            flow(&won, true, true),
+            Flow::Stay,
+            "a run's room clears instead"
+        );
         let lost = RunEvent::Board(GameEvent::GameLost {
             mines: vec![],
             wrong_flags: vec![],
         });
-        assert_eq!(flow(&lost, false), Flow::End(false));
-        assert_eq!(flow(&flag(0), true), Flow::Stay);
+        assert_eq!(flow(&lost, false, true), Flow::End(false));
+        assert_eq!(flow(&flag(0), true, true), Flow::Stay);
     }
 
     #[test]
     fn runs_flow_through_rooms_and_the_map() {
         let room = mineswept_run::MapPos::new(0, 2);
         assert_eq!(
-            flow(&RunEvent::RoomCleared { room }, true),
+            flow(&RunEvent::RoomCleared { room }, true, true),
             Flow::PauseThenMap
         );
-        assert_eq!(flow(&RunEvent::RunWon, true), Flow::End(true));
-        assert_eq!(flow(&RunEvent::RunLost, true), Flow::End(false));
-        assert_eq!(flow(&RunEvent::HealthLost { health: 2 }, true), Flow::Stay);
+        assert_eq!(flow(&RunEvent::RunWon, true, true), Flow::End(true));
+        assert_eq!(flow(&RunEvent::RunLost, true, true), Flow::End(false));
+        assert_eq!(
+            flow(&RunEvent::HealthLost { health: 2 }, true, true),
+            Flow::Stay
+        );
         let gold = RunEvent::GoldEarned {
             amount: 10,
             total: 10,
         };
-        assert_eq!(flow(&gold, true), Flow::Stay);
-        assert_eq!(flow(&RunEvent::HintUsed { charges: 1 }, true), Flow::Stay);
+        assert_eq!(flow(&gold, true, true), Flow::Stay);
+        assert_eq!(
+            flow(&RunEvent::HintUsed { charges: 1 }, true, true),
+            Flow::Stay
+        );
         let stock = mineswept_run::Stock::FULL;
-        assert_eq!(flow(&RunEvent::ShopOpened { stock }, true), Flow::Stay);
+        assert_eq!(
+            flow(&RunEvent::ShopOpened { stock }, true, true),
+            Flow::Stay
+        );
         for event in [
             RunEvent::RelicsOffered {
                 relics: vec![mineswept_run::Relic::Heart],
@@ -427,22 +445,48 @@ mod tests {
                 relic: mineswept_run::Relic::Charm,
             },
         ] {
-            assert_eq!(flow(&event, true), Flow::Stay);
+            assert_eq!(flow(&event, true, true), Flow::Stay);
         }
         let bought = RunEvent::Bought {
             item: mineswept_run::ShopItem::Hint,
             gold: 5,
             stock,
         };
-        assert_eq!(flow(&bought, true), Flow::Stay);
+        assert_eq!(flow(&bought, true, true), Flow::Stay);
         let entered = RunEvent::RoomEntered {
             room,
             kind: mineswept_run::RoomKind::Ordinary,
             danger: 1,
-            config: mineswept_core::BoardConfig::new(9, 9, 12),
-            seed: 1,
+            board: Some((mineswept_core::BoardConfig::new(9, 9, 12), 1)),
         };
-        assert_eq!(flow(&entered, true), Flow::EnterRoom);
+        assert_eq!(flow(&entered, true, true), Flow::EnterRoom);
+    }
+
+    /// A room without a board is entered and cleared on the map: no board
+    /// to show and no pause, and its encounter's events change nothing.
+    #[test]
+    fn encounter_rooms_stay_on_the_map() {
+        let room = mineswept_run::MapPos::new(1, 2);
+        let encounter = mineswept_run::Encounter::Treasure;
+        let entered = RunEvent::RoomEntered {
+            room,
+            kind: mineswept_run::RoomKind::Encounter(encounter),
+            danger: 0,
+            board: None,
+        };
+        for event in [
+            entered,
+            RunEvent::RoomCleared { room },
+            RunEvent::EncounterOpened { encounter },
+            RunEvent::GoldGained {
+                amount: 30,
+                total: 30,
+            },
+            RunEvent::Healed { health: 3 },
+        ] {
+            assert_eq!(flow(&event, true, false), Flow::Stay, "{event:?}");
+        }
+        assert_eq!(flow(&RunEvent::RunWon, true, false), Flow::End(true));
     }
 
     /// The last room's clear and the run's win come in one batch: the run
@@ -453,7 +497,7 @@ mod tests {
         let (mut pause, mut outcome) = (RoomPause::default(), Outcome::default());
         let states: Vec<Option<AppState>> = [RunEvent::RoomCleared { room }, RunEvent::RunWon]
             .iter()
-            .map(|event| follow(flow(event, true), &mut pause, &mut outcome))
+            .map(|event| follow(flow(event, true, true), &mut pause, &mut outcome))
             .collect();
         assert_eq!(states, [None, Some(AppState::GameOver)]);
         assert!(pause.0.is_none());
@@ -465,7 +509,7 @@ mod tests {
         let room = mineswept_run::MapPos::new(0, 2);
         let (mut pause, mut outcome) = (RoomPause::default(), Outcome::default());
         let state = follow(
-            flow(&RunEvent::RoomCleared { room }, true),
+            flow(&RunEvent::RoomCleared { room }, true, true),
             &mut pause,
             &mut outcome,
         );

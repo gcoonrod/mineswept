@@ -24,9 +24,14 @@
 //! shop opens ([`Stock`]) and sells hint charges and healing for gold
 //! ([`RunAction::Buy`]) until the player moves on.
 //!
+//! Floors 2 to 5 also each have an encounter room, hidden until entered: a
+//! room without a board, which offers options instead ([`encounters`]). It
+//! is cleared as soon as it is entered; the player may choose an option
+//! ([`RunAction::Choose`]) before moving on.
+//!
 //! Relics ([`Relic`]) are lasting effects. Winning an elite's board offers
-//! a pick of up to three ([`RunAction::TakeRelic`]), and shops sometimes
-//! stock one, more often on deeper floors. The [`relics`] module lists
+//! a pick of up to three ([`RunAction::TakeRelic`]), and half of all shops
+//! stock one. The [`relics`] module lists
 //! where each acts.
 //!
 //! Like a board, a run is driven by actions and answers with events, and is
@@ -64,12 +69,14 @@ use mineswept_core::{
 };
 
 mod chances;
+pub mod encounters;
 mod map;
 pub mod relics;
 #[cfg(test)]
 mod tests;
 
 pub use chances::elite_chances;
+pub use encounters::{Encounter, EncounterOption};
 pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_shop, room_config};
 pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
 
@@ -228,6 +235,9 @@ pub enum RunAction {
     Buy(ShopItem),
     /// Take one of the relics an elite offers.
     TakeRelic(Relic),
+    /// Choose the option at this index in the open encounter: see
+    /// [`Encounter::options`].
+    Choose(usize),
 }
 
 /// Something that happened in a run as the result of a [`RunAction`].
@@ -237,7 +247,11 @@ pub enum RunAction {
 /// [`RunEvent::RoomCleared`], [`RunEvent::GoldEarned`], then
 /// [`RunEvent::ShopOpened`] in a shop room, [`RunEvent::RelicsOffered`] in
 /// an elite, or [`RunEvent::RunWon`] on the last floor; and
-/// [`RunEvent::RunLost`] if health reached 0. On a board's first reveal,
+/// [`RunEvent::RunLost`] if health reached 0. Entering a room without a
+/// board gives [`RunEvent::RoomEntered`], [`RunEvent::RoomCleared`], then
+/// [`RunEvent::EncounterOpened`], or [`RunEvent::RunWon`] on the last
+/// floor; choosing an option gives [`RunEvent::EncounterChosen`] and its
+/// effect. On a board's first reveal,
 /// Lantern and Detector act after the reveal's events and before the win:
 /// each [`RunEvent::RelicUsed`] is followed by its board events. Charm's
 /// [`RunEvent::RelicUsed`] replaces [`RunEvent::HealthLost`]. Losing takes precedence: a board won by the same action that takes the
@@ -252,24 +266,24 @@ pub enum RunEvent {
         /// Health left.
         health: u8,
     },
-    /// The room's board was won.
+    /// The room was cleared: its board was won, or it is an encounter room
+    /// and was just entered.
     RoomCleared {
         /// The room's map position.
         room: MapPos,
     },
-    /// The player moved on to a new room, whose board is not yet started.
-    /// Its kind and danger number are now out of the fog.
+    /// The player moved on to a new room, whose board, if it has one, is not
+    /// yet started. Its kind and danger number are now out of the fog.
     RoomEntered {
         /// The room's map position.
         room: MapPos,
-        /// Ordinary or elite.
+        /// What kind of room it is.
         kind: RoomKind,
         /// How many of its neighbours on the map are elites.
         danger: u8,
-        /// Its board's size and mine count.
-        config: BoardConfig,
-        /// Its board's seed.
-        seed: u64,
+        /// Its board's size and mine count, and its seed: `None` in a room
+        /// without a board.
+        board: Option<(BoardConfig, u64)>,
     },
     /// Gold for clearing a room.
     GoldEarned {
@@ -313,6 +327,30 @@ pub enum RunEvent {
         /// The shop's stock left.
         stock: Stock,
     },
+    /// An encounter room was entered, and its options are open.
+    EncounterOpened {
+        /// The encounter.
+        encounter: Encounter,
+    },
+    /// An encounter's option was chosen; its effect follows.
+    EncounterChosen {
+        /// Its index in [`Encounter::options`].
+        index: usize,
+        /// The option.
+        option: EncounterOption,
+    },
+    /// Health was restored.
+    Healed {
+        /// Health now.
+        health: u8,
+    },
+    /// Gold was gained other than for clearing a room.
+    GoldGained {
+        /// Gold gained.
+        amount: u32,
+        /// Gold now held.
+        total: u32,
+    },
     /// A room on the last floor was cleared.
     RunWon,
     /// Health reached 0.
@@ -348,6 +386,12 @@ pub enum RunRejection {
     NoOffer,
     /// A relic was asked for that the offer doesn't hold.
     NotOffered,
+    /// A board action or a hint was asked for in a room without a board.
+    NoBoard,
+    /// An encounter's option was asked for with no encounter open.
+    NoEncounter,
+    /// The open encounter has no option at that index.
+    NoSuchOption,
 }
 
 /// Where a run is.
@@ -368,7 +412,8 @@ pub struct Run {
     map: Map,
     /// The rooms entered, in order; the last is the current room.
     path: Vec<MapPos>,
-    board: Board,
+    /// The current room's board: `None` in a room without one.
+    board: Option<Board>,
     health: u8,
     gold: u32,
     hint_charges: u8,
@@ -380,6 +425,9 @@ pub struct Run {
     /// The open relic offer: set while the current room is an elite whose
     /// board is won, until a relic is taken.
     offer: Option<Vec<Relic>>,
+    /// The open encounter: set when an encounter room is entered, until an
+    /// option is chosen or the player moves on.
+    encounter: Option<Encounter>,
     /// Whether Charm can still absorb a mine on this board.
     charm_ready: bool,
     status: RunStatus,
@@ -393,7 +441,7 @@ impl Run {
         let start = MapPos::new(0, START_COLUMN);
         Self {
             seed,
-            board: room_board(seed, &map, start),
+            board: room_board(seed, start, map.kind(start)),
             map,
             path: vec![start],
             health: STARTING_HEALTH,
@@ -402,6 +450,7 @@ impl Run {
             shop: None,
             relics: Vec::new(),
             offer: None,
+            encounter: None,
             charm_ready: true,
             status: RunStatus::InProgress,
         }
@@ -432,28 +481,18 @@ impl Run {
         }
         match action {
             RunAction::Enter(column) => {
-                if self.board.status() != BoardStatus::Won {
+                if !self.cleared() {
                     return Err(RunRejection::RoomNotCleared);
                 }
                 let room = Map::reachable(self.position())
                     .find(|room| room.column == column)
                     .ok_or(RunRejection::Unreachable)?;
-                self.board = room_board(self.seed, &self.map, room);
-                self.path.push(room);
-                self.shop = None;
-                self.offer = None;
-                self.charm_ready = true;
-                Ok(vec![RunEvent::RoomEntered {
-                    room,
-                    kind: self.map.kind(room),
-                    danger: self.map.danger(room),
-                    config: self.board.config(),
-                    seed: self.board.seed(),
-                }])
+                Ok(self.enter(room))
             }
             RunAction::Board(action) => self.play_board(action),
             RunAction::Hint => {
-                if self.board.status() == BoardStatus::Won {
+                let board = self.board.as_ref().ok_or(RunRejection::NoBoard)?;
+                if board.status() == BoardStatus::Won {
                     return Err(RunRejection::NothingToHint);
                 }
                 if self.hint_charges == 0 {
@@ -496,13 +535,97 @@ impl Run {
                 self.offer = None;
                 Ok(vec![self.take_relic(relic)])
             }
+            RunAction::Choose(index) => {
+                let option = self.can_choose(index)?;
+                self.encounter = None;
+                let mut events = vec![RunEvent::EncounterChosen { index, option }];
+                match option {
+                    EncounterOption::Rest { heal } => {
+                        self.health = self
+                            .health
+                            .saturating_add(heal)
+                            .min(relics::max_health(&self.relics));
+                        events.push(RunEvent::Healed {
+                            health: self.health,
+                        });
+                    }
+                    EncounterOption::Treasure { gold } => {
+                        self.gold += gold;
+                        events.push(RunEvent::GoldGained {
+                            amount: gold,
+                            total: self.gold,
+                        });
+                    }
+                }
+                Ok(events)
+            }
         }
+    }
+
+    /// Whether the current room is cleared: its board is won, or it has
+    /// none.
+    fn cleared(&self) -> bool {
+        self.board
+            .as_ref()
+            .is_none_or(|board| board.status() == BoardStatus::Won)
+    }
+
+    /// Moves into `room`, closing whatever the last room had open. A room
+    /// without a board is cleared at once and opens its encounter; on the
+    /// last floor, that wins the run.
+    fn enter(&mut self, room: MapPos) -> Vec<RunEvent> {
+        let kind = self.map.kind(room);
+        self.board = room_board(self.seed, room, kind);
+        self.path.push(room);
+        self.shop = None;
+        self.offer = None;
+        self.encounter = None;
+        self.charm_ready = true;
+        let mut events = vec![RunEvent::RoomEntered {
+            room,
+            kind,
+            danger: self.map.danger(room),
+            board: self.board.as_ref().map(|b| (b.config(), b.seed())),
+        }];
+        if let RoomKind::Encounter(encounter) = kind {
+            events.push(RunEvent::RoomCleared { room });
+            if room.floor + 1 == FLOOR_COUNT {
+                self.status = RunStatus::Won;
+                events.push(RunEvent::RunWon);
+            } else {
+                self.encounter = Some(encounter);
+                events.push(RunEvent::EncounterOpened { encounter });
+            }
+        }
+        events
+    }
+
+    /// The option at `index` in the open encounter, if [`RunAction::Choose`]
+    /// would accept it, and if not the first reason in this order: the run
+    /// is over, no encounter is open, no such option, or resting at full
+    /// health.
+    fn can_choose(&self, index: usize) -> Result<EncounterOption, RunRejection> {
+        if self.status != RunStatus::InProgress {
+            return Err(RunRejection::RunOver);
+        }
+        let encounter = self.encounter.ok_or(RunRejection::NoEncounter)?;
+        let option = *encounter
+            .options()
+            .get(index)
+            .ok_or(RunRejection::NoSuchOption)?;
+        if matches!(option, EncounterOption::Rest { .. })
+            && self.health >= relics::max_health(&self.relics)
+        {
+            return Err(RunRejection::FullHealth);
+        }
+        Ok(option)
     }
 
     /// Plays an action on the current room's board: see [`Run::apply`].
     fn play_board(&mut self, action: Action) -> Result<Vec<RunEvent>, RunRejection> {
-        let first = self.board.status() == BoardStatus::NotStarted;
-        let board_events = self.board.apply(action).map_err(RunRejection::Board)?;
+        let board = self.board.as_mut().ok_or(RunRejection::NoBoard)?;
+        let first = board.status() == BoardStatus::NotStarted;
+        let board_events = board.apply(action).map_err(RunRejection::Board)?;
         let mut events = Vec::with_capacity(board_events.len() + 2);
         self.push_board_events(board_events, &mut events);
         if first && self.health > 0 {
@@ -511,13 +634,14 @@ impl Run {
         if self.health == 0 {
             self.status = RunStatus::Lost;
             events.push(RunEvent::RunLost);
-        } else if self.board.status() == BoardStatus::Won {
+        } else if self.cleared() {
             let room = self.position();
             events.push(RunEvent::RoomCleared { room });
             let kind = self.map.kind(room);
-            let amount = match kind {
-                RoomKind::Ordinary | RoomKind::Shop => ROOM_GOLD,
-                RoomKind::Elite => ELITE_GOLD,
+            let amount = if kind == RoomKind::Elite {
+                ELITE_GOLD
+            } else {
+                ROOM_GOLD
             } + relics::gold_bonus(&self.relics);
             self.gold += amount;
             events.push(RunEvent::GoldEarned {
@@ -588,18 +712,21 @@ impl Run {
             (Relic::Lantern, relics::Draw::Lantern),
             (Relic::Detector, relics::Draw::Detector),
         ] {
-            if !self.relics.contains(&relic) || self.board.status() != BoardStatus::InProgress {
+            let Some(board) = self.board.as_mut() else {
+                return;
+            };
+            if !self.relics.contains(&relic) || board.status() != BoardStatus::InProgress {
                 continue;
             }
             let rng = relics::draw_rng(self.seed, room, draw);
             let action = match relic {
-                Relic::Lantern => relics::lantern_tile(&self.board, rng).map(Action::Reveal),
-                _ => relics::detector_tile(&self.board, rng).map(Action::ToggleFlag),
+                Relic::Lantern => relics::lantern_tile(board, rng).map(Action::Reveal),
+                _ => relics::detector_tile(board, rng).map(Action::ToggleFlag),
             };
             let Some(action) = action else {
                 continue;
             };
-            let Ok(board_events) = self.board.apply(action) else {
+            let Ok(board_events) = board.apply(action) else {
                 continue;
             };
             events.push(RunEvent::RelicUsed { relic });
@@ -655,16 +782,15 @@ impl Run {
     }
 }
 
-/// The board of the room at `room` in a run seeded with `seed`: its kind
-/// decides its size, its position its seed. It survives mine hits, because
-/// mines cost health instead.
-fn room_board(seed: u64, map: &Map, room: MapPos) -> Board {
-    Board::with_mine_hits(
-        room_config(room.floor, map.kind(room)),
-        room_seed(seed, room),
-        MineHits::Survive,
+/// The board of the room at `room`, of `kind`, in a run seeded with `seed`,
+/// if it has one: its kind decides its size, its position its seed. It
+/// survives mine hits, because mines cost health instead.
+fn room_board(seed: u64, room: MapPos, kind: RoomKind) -> Option<Board> {
+    let config = room_config(room.floor, kind)?;
+    Some(
+        Board::with_mine_hits(config, room_seed(seed, room), MineHits::Survive)
+            .expect("the floor table and elite configs hold valid boards"),
     )
-    .expect("the floor table and elite configs hold valid boards")
 }
 
 /// A read-only view of a run, exposing only what the player may see.
@@ -741,10 +867,28 @@ impl<'a> RunView<'a> {
         self.run.status
     }
 
-    /// The current room's board, as the player sees it.
+    /// The current room's board, as the player sees it: `None` in a room
+    /// without a board.
     #[must_use]
-    pub const fn board(&self) -> BoardView<'a> {
-        self.run.board.view()
+    pub fn board(&self) -> Option<BoardView<'a>> {
+        self.run.board.as_ref().map(Board::view)
+    }
+
+    /// The open encounter: `Some` from entering an encounter room until an
+    /// option is chosen or the player moves on.
+    #[must_use]
+    pub const fn encounter(&self) -> Option<Encounter> {
+        self.run.encounter
+    }
+
+    /// Whether choosing the open encounter's option at `index` now would be
+    /// accepted.
+    ///
+    /// # Errors
+    ///
+    /// The [`RunRejection`] that [`RunAction::Choose`] would give.
+    pub fn can_choose(&self, index: usize) -> Result<EncounterOption, RunRejection> {
+        self.run.can_choose(index)
     }
 
     /// The open shop's stock: `Some` while the current room is a shop whose
