@@ -169,7 +169,9 @@ fn start_new_game(
     for tile in &tiles {
         commands.entity(tile).despawn();
     }
-    view::spawn_board(&mut commands, game.board_view());
+    if let Some(board) = game.board_view() {
+        view::spawn_board(&mut commands, board);
+    }
     next_state.set(AppState::Playing);
     let what = if game.run_view().is_some() {
         "run"
@@ -199,8 +201,8 @@ fn apply_actions(
     }
 }
 
-/// Buys the items and takes the relics the player clicks in the panel, and
-/// queues the events.
+/// Buys the items, takes the relics and chooses the encounter options the
+/// player clicks in the panel, and queues the events.
 fn apply_panel_choices(
     mut choices: MessageReader<panel::ChoosePanelRow>,
     mut game: ResMut<Game>,
@@ -210,6 +212,7 @@ fn apply_panel_choices(
         let result = match *choice {
             panel::PanelChoice::Buy(item) => game.buy(item),
             panel::PanelChoice::Take(relic) => game.take_relic(relic),
+            panel::PanelChoice::Choose(index) => game.choose(index),
         };
         match result {
             Ok(events) => queue.push_batch(events),

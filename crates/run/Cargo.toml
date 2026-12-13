@@ -10,7 +10,5 @@ workspace = true
 
 [dependencies]
 mineswept-core = { path = "../core" }
-
-[dev-dependencies]
-# Plays whole runs in tests; the run itself never uses the solver.
+# Checks that each generated puzzle has a proven safe tile.
 mineswept-solver = { path = "../solver" }

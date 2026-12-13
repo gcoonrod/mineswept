@@ -308,3 +308,38 @@ fn runs_skip_purchases() {
         "unknown shop item \"sword\"",
     );
 }
+
+#[test]
+fn runs_buy_first() {
+    let output = sim(&[
+        "runs",
+        "--agent",
+        "fallible",
+        "--hints",
+        "--skip-buy",
+        "hint",
+        "--buy-first",
+        "relic",
+        "--runs",
+        "50",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.starts_with(
+            "agent fallible, path cautious, hints on, skipping hint, buying relic first, 50 runs, base seed 0\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("charges bought per run    0.00"), "{out}");
+    let relics = out
+        .lines()
+        .find_map(|line| line.strip_prefix("relics bought per run"))
+        .and_then(|rest| rest.trim().parse::<f64>().ok())
+        .expect("a relics bought line");
+    assert!(relics > 0.0, "{out}");
+    assert_usage_error(
+        &sim(&["runs", "--buy-first", "sword"]),
+        "unknown shop item \"sword\"",
+    );
+}

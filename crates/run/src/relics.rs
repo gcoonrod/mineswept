@@ -110,6 +110,8 @@ pub(crate) enum Draw {
     Shop,
     Lantern,
     Detector,
+    Event,
+    Puzzle,
 }
 
 impl Draw {
@@ -119,6 +121,8 @@ impl Draw {
             Self::Shop => 0x5348_4F50_5F52_454C,
             Self::Lantern => 0x4C41_4E54_4552_4E21,
             Self::Detector => 0x4445_5445_4354_4F52,
+            Self::Event => 0x4556_454E_545F_5245,
+            Self::Puzzle => 0x5055_5A5A_4C45_5F52,
         }
     }
 }
@@ -156,6 +160,15 @@ pub(crate) fn shop_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option
     let left = unowned(owned);
     let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
     let index = usize::try_from(rng.below(count)).ok()?;
+    left.get(index).copied()
+}
+
+/// The relic an event in `room` names for its relic gain: drawn uniformly
+/// among the relics not owned, or `None` when every relic is owned.
+pub(crate) fn event_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
+    let left = unowned(owned);
+    let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
+    let index = usize::try_from(draw_rng(run_seed, room, Draw::Event).below(count)).ok()?;
     left.get(index).copied()
 }
 

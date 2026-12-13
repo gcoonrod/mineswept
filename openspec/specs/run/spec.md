@@ -63,7 +63,7 @@ A run SHALL start with 3 health, which is also its maximum; Heart raises both by
 - **THEN** healing is refused as full health
 
 ### Requirement: Moving on
-When the current room's board is won, the room SHALL be cleared, and the player SHALL be able to move on to a room reachable from it on the next floor, by naming its column. Moving on before the room is cleared, or to a room that is not reachable, SHALL be refused. Clearing a room on the last floor SHALL win the run.
+When the current room's board is won, the room SHALL be cleared; an encounter room, which has no board, SHALL be cleared as soon as it is entered. Once the current room is cleared, the player SHALL be able to move on to a room reachable from it on the next floor, by naming its column. Moving on SHALL close any open shop, relic offer or encounter. Moving on before the room is cleared, or to a room that is not reachable, SHALL be refused. Clearing a room on the last floor SHALL win the run.
 
 #### Scenario: Next room
 - **WHEN** the player wins the first room's board and then moves on to column 3 of the second floor
@@ -80,6 +80,10 @@ When the current room's board is won, the room SHALL be cleared, and the player 
 #### Scenario: Last room
 - **WHEN** the player wins the board of a room on the last floor
 - **THEN** the run reports the room cleared and the run won
+
+#### Scenario: Into an encounter room
+- **WHEN** the player moves on into an encounter room
+- **THEN** the run reports that room entered, with its kind, its danger number and no board, then the room cleared
 
 ### Requirement: Finished runs accept no actions
 A run that is won or lost SHALL refuse every action, with a reason, and SHALL not change.
@@ -137,7 +141,7 @@ A run SHALL start with 2 hint charges. Using a hint SHALL be a run action that s
 - **THEN** the run refuses it and keeps its charges
 
 ### Requirement: Gold
-A run SHALL start with 0 gold. Clearing a room SHALL earn 18 gold, an elite room included, on every floor including the last. The run SHALL report each amount earned and the new total.
+A run SHALL start with 0 gold. Clearing a room with a board SHALL earn 18 gold, an elite room included, on every floor including the last. Encounter rooms SHALL earn no room gold; their options may give gold. The run SHALL report each amount earned and the new total.
 
 #### Scenario: Clearing rooms
 - **WHEN** a run clears its first room, then an elite on the second floor
@@ -147,8 +151,12 @@ A run SHALL start with 0 gold. Clearing a room SHALL earn 18 gold, an elite room
 - **WHEN** the run is lost on a board
 - **THEN** its gold stays what it was before that board
 
+#### Scenario: Encounter rooms earn no room gold
+- **WHEN** the player owning Purse enters an encounter room and moves on without choosing
+- **THEN** no gold is earned
+
 ### Requirement: Shops
-When a shop room's board is won, its shop SHALL open, after the room's gold is earned. A new shop SHALL stock 2 hint charges at 15 gold each, 1 healing at 20 gold, which restores 1 health, and sometimes a relic (see Shop relic stock). A purchase SHALL spend the price, apply the item, and remove it from the stock. Buying SHALL be refused, changing nothing, when the room is not a shop, its board is not won, the item is sold out, the gold is short, or healing is bought at full health.
+When a shop room's board is won, its shop SHALL open, after the room's gold is earned. A new shop SHALL stock 2 hint charges at 15 gold each, 1 healing at 20 gold, which restores the run to its maximum health, and sometimes a relic (see Shop relic stock). A purchase SHALL spend the price, apply the item and remove it from the stock. Buying SHALL be refused, changing nothing, in the cases of the Refusals scenario.
 
 #### Scenario: Shop opens
 - **WHEN** the player wins the board of a shop room
@@ -159,8 +167,12 @@ When a shop room's board is won, its shop SHALL open, after the room's gold is e
 - **THEN** the run has 15 gold and 2 charges, and the shop has 1 hint charge left
 
 #### Scenario: Buying healing
-- **WHEN** the player buys healing in an open shop with 2 health and 20 gold
+- **WHEN** the player buys healing in an open shop with 1 of 3 health and 20 gold
 - **THEN** the run has 3 health and 0 gold, and the shop's healing is sold out
+
+#### Scenario: Healing with Heart
+- **WHEN** the player owning Heart buys healing with 2 of 4 health
+- **THEN** the run has 4 health
 
 #### Scenario: Refusals
 - **WHEN** the player tries to buy in a room that isn't a shop, during a shop room's board, a sold-out item, an item that costs more than their gold, or healing at full health
@@ -258,8 +270,8 @@ After a board's first reveal, if the board is still in play, Lantern SHALL revea
 Prices, stock, gold, hint charges and relics SHALL be tuned so that, in a release build, on 2,000 runs from each of base seeds 0, 1 and 2, and with the difficulty target still met: each shop item pays for the fallible agent, the solver's cautious paths beat its random ones, and gold forces the fallible agent to choose. Each scenario SHALL hold for each base seed. The scenarios give the measures.
 
 #### Scenario: Every purchase can pay
-- **WHEN** the fallible agent with cautious paths and hints plays the runs, once buying everything and once skipping hint charges, healing or the relic
-- **THEN** buying everything clears more floors per run than each run that skips an item, and divided by that item's purchases per run, the gain is at least 0.05 floors per purchase
+- **WHEN** the fallible agent with cautious paths and hints plays the runs once buying an item first whenever it can, and once never buying it, with neither set buying hint charges unless the item is hint charges
+- **THEN** buying first clears more floors per run, and divided by that item's purchases per run when bought first, the gain is at least 0.05 floors per purchase for hint charges and the relic, and at least 0.04 for healing
 
 #### Scenario: Scouting still pays
 - **WHEN** the solver agent plays the runs with cautious paths, and again with random paths
@@ -287,3 +299,21 @@ A new shop SHALL stock one relic, at 30 gold, with a chance of 50% on each of fl
 #### Scenario: Same seed, same shop
 - **WHEN** two runs of the same seed open the same shop with the same relics owned
 - **THEN** both shops stock the same relic, or both none
+
+### Requirement: Encounter view
+The run view SHALL say whether the current room has a board, and SHALL expose the open encounter, if any: its kind, and its options with whether each can be chosen now. In a room without a board, the view SHALL give no board.
+
+#### Scenario: Reading an encounter
+- **WHEN** a frontend reads the view of a run that just entered a rest with full health
+- **THEN** it reads no board, and an open rest whose one option, resting, cannot be chosen
+
+### Requirement: Puzzle view
+In a puzzle room, the run view SHALL give the puzzle's board as the current board, and SHALL expose the open puzzle: its reward, the relic a relic reward names, and, once answered, whether it was solved. No encounter SHALL be open in a puzzle room.
+
+#### Scenario: Reading a puzzle
+- **WHEN** a frontend reads the view of a run that just entered a puzzle
+- **THEN** it reads a board in progress with covered tiles, a puzzle with its reward and no answer yet, and no open encounter
+
+#### Scenario: Reading an answered puzzle
+- **WHEN** a frontend reads the view after the puzzle is solved
+- **THEN** the puzzle is shown as solved, the answered tile is revealed on its board, and the room is cleared

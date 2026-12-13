@@ -1,7 +1,7 @@
 //! Tile entities: a view of the board, changed only by played events.
 
 use bevy::prelude::*;
-use mineswept_core::{BoardView, Pos};
+use mineswept_core::{BoardView, Pos, TileView};
 
 use crate::camera::FitArea;
 
@@ -57,8 +57,27 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<TileIndex>();
 }
 
-/// Spawns one hidden tile per board position, centred on the world origin,
-/// and asks the camera to fit the board.
+/// How a tile the board already shows is drawn when its board is spawned:
+/// what it shows, its colour, its label and the label's colour. A new
+/// room's board is all hidden; a puzzle's comes mostly revealed.
+pub fn tile_look(tile: TileView) -> (Shown, Color, String, Color) {
+    match tile {
+        TileView::Hidden => (Shown::Hidden, HIDDEN, String::new(), Color::BLACK),
+        TileView::Flagged => (Shown::Flagged, FLAGGED, "F".to_owned(), Color::WHITE),
+        TileView::Revealed(0) => (Shown::Revealed, REVEALED, String::new(), Color::BLACK),
+        TileView::Revealed(value) => (
+            Shown::Revealed,
+            REVEALED,
+            value.to_string(),
+            number_color(value),
+        ),
+        TileView::Detonated => (Shown::Final, DETONATED, "*".to_owned(), Color::WHITE),
+    }
+}
+
+/// Spawns one tile per board position, drawn as the board shows it (see
+/// [`tile_look`]), centred on the world origin, and asks the camera to fit
+/// the board.
 pub fn spawn_board(commands: &mut Commands, view: BoardView<'_>) {
     let step = TILE_SIZE + GAP;
     let origin = Vec2::new(
@@ -68,12 +87,13 @@ pub fn spawn_board(commands: &mut Commands, view: BoardView<'_>) {
     let size = Vec2::new(f32::from(view.width()), f32::from(view.height())) * step - GAP;
     commands.insert_resource(FitArea(Rect::from_center_size(Vec2::ZERO, size)));
     let mut entities = Vec::with_capacity(usize::from(view.width()) * usize::from(view.height()));
-    for (pos, _) in view.tiles() {
+    for (pos, tile) in view.tiles() {
+        let (shown, color, text, text_color) = tile_look(tile);
         let label = commands
             .spawn((
-                Text2d::new(""),
+                Text2d::new(text),
                 TextFont::from_font_size(FontSize::Px(22.0)),
-                TextColor(Color::BLACK),
+                TextColor(text_color),
                 Transform::from_xyz(0.0, 0.0, 1.0),
             ))
             .id();
@@ -82,8 +102,8 @@ pub fn spawn_board(commands: &mut Commands, view: BoardView<'_>) {
         let tile = commands
             .spawn((
                 Tile { pos, label },
-                Shown::Hidden,
-                Sprite::from_color(HIDDEN, Vec2::splat(TILE_SIZE)),
+                shown,
+                Sprite::from_color(color, Vec2::splat(TILE_SIZE)),
                 Transform::from_translation(translation.extend(0.0)),
                 Pickable::default(),
             ))
@@ -126,6 +146,18 @@ pub fn number_color(value: u8) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_spawn_as_the_board_shows_them() {
+        assert_eq!(tile_look(TileView::Hidden).0, Shown::Hidden);
+        assert_eq!(
+            tile_look(TileView::Revealed(3)),
+            (Shown::Revealed, REVEALED, "3".to_owned(), number_color(3))
+        );
+        assert_eq!(tile_look(TileView::Revealed(0)).2, "");
+        assert_eq!(tile_look(TileView::Flagged).0, Shown::Flagged);
+        assert_eq!(tile_look(TileView::Detonated).0, Shown::Final);
+    }
 
     #[test]
     fn every_number_has_its_own_colour() {

@@ -4,16 +4,21 @@
 //! The chances are exact. They weigh every map [`Map::generate`] could have
 //! made by how likely it was to make it, keep those that agree with every
 //! room kind and danger number the player has seen, weigh them by how
-//! likely each was to put its shops where the player sees them, and count. This module
-//! restates the generator's rules, so a change there must be mirrored here;
-//! the tests check the two against each other.
+//! likely each was to put its shops where the player sees them, and its
+//! encounter rooms where the player found them or didn't, and count. This
+//! module restates the generator's rules, so a change there must be mirrored
+//! here; the tests check the two against each other.
 //!
 //! [`Map::generate`]: crate::Map::generate
 
 use std::collections::BTreeMap;
 
-use crate::map::{FLOOR_COUNT, MAP_WIDTH};
+use crate::map::{ENCOUNTER_CHANCE, ENCOUNTER_WEIGHTS, FLOOR_COUNT, MAP_WIDTH};
 use crate::{MapPos, MapTile, MapView, RoomKind, has_shop};
+
+/// Map weights: products of layout, shop and encounter weights, which
+/// overflow `u64` over six floors.
+type Weight = u128;
 
 /// A floor's elites, one bit per column.
 type Layout = u8;
@@ -81,6 +86,40 @@ fn shop_weight(shop: ShopSeen, layout: Layout) -> u64 {
     }
 }
 
+/// Every encounter likelihood is scaled by this, so that weights stay
+/// integers: 100 for the chance in percent, times 60, which every count of
+/// columns an encounter can take (2 to 5) divides.
+const ENCOUNTER_SCALE: u64 = 6_000;
+
+/// The chance, in percent, that `floor` has an encounter room: none when its
+/// kinds all weigh 0, as the generator does.
+fn encounter_percent(floor: usize) -> u64 {
+    if ENCOUNTER_WEIGHTS[floor].iter().sum::<u64>() == 0 {
+        0
+    } else {
+        ENCOUNTER_CHANCE[floor].min(100)
+    }
+}
+
+/// How likely the generator was to make the room entered on `floor` an
+/// encounter, if `found`, or not, given the floor's elites, times
+/// [`ENCOUNTER_SCALE`]; or 1 when no room that could hold the encounter
+/// (`found` is `None`) was entered there. With chance `p` the encounter
+/// takes one of the `n` columns holding neither an elite nor the shop,
+/// uniformly: a given one with chance `p / n`, which depends on how many
+/// elites the floor has.
+fn encounter_weight(floor: usize, found: Option<bool>, layout: Layout) -> u64 {
+    let Some(found) = found else {
+        return 1;
+    };
+    let free = (0..MAP_WIDTH)
+        .map(|c| u64::from(!is_elite(layout, c)))
+        .sum::<u64>()
+        - u64::from(has_shop(floor));
+    let here = encounter_percent(floor) * (ENCOUNTER_SCALE / 100) / free;
+    if found { here } else { ENCOUNTER_SCALE - here }
+}
+
 fn is_elite(layout: Layout, column: usize) -> bool {
     layout & (1 << column) != 0
 }
@@ -99,11 +138,18 @@ fn danger(below: Layout, own: Layout, above: Layout, column: usize) -> u8 {
 }
 
 /// For each column of the floor after `current_floor`, its chance of being
-/// an elite, given the rooms and shops seen.
+/// an elite, given the rooms, shops and encounters seen. `encounters` says,
+/// for each floor, whether the room entered there is the encounter, when
+/// that room is neither an elite nor a shop.
 ///
 /// Shops seen above that floor are left out: nothing else seen depends on
 /// those floors' elites, so they change no chance.
-fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize) -> Vec<f64> {
+fn chances(
+    seen: &[Seen],
+    shops: &[ShopSeen; FLOOR_COUNT],
+    encounters: [Option<bool>; FLOOR_COUNT],
+    current_floor: usize,
+) -> Vec<f64> {
     let top = current_floor + 1;
     if top >= FLOOR_COUNT {
         return Vec::new();
@@ -118,10 +164,11 @@ fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize)
     };
     // States: (layout of the floor below, layout of this floor) -> weight.
     // Floor 0 has nothing below it, which reads as no elites.
-    let mut states: BTreeMap<(Layout, Layout), u64> = BTreeMap::new();
+    let mut states: BTreeMap<(Layout, Layout), Weight> = BTreeMap::new();
     for (layout, weight) in layouts(0) {
         if kinds_fit(0, layout) {
-            states.insert((0, layout), weight);
+            let weight = weight * encounter_weight(0, encounters[0], layout);
+            states.insert((0, layout), Weight::from(weight));
         }
     }
     for (floor, &shop) in shops.iter().enumerate().take(top + 1).skip(1) {
@@ -131,7 +178,9 @@ fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize)
                 if !kinds_fit(floor, above) {
                     continue;
                 }
-                let layout_weight = layout_weight * shop_weight(shop, above);
+                let layout_weight = Weight::from(layout_weight)
+                    * Weight::from(shop_weight(shop, above))
+                    * Weight::from(encounter_weight(floor, encounters[floor], above));
                 if layout_weight == 0 {
                     continue;
                 }
@@ -147,8 +196,8 @@ fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize)
         }
         states = next;
     }
-    let mut total = 0_u64;
-    let mut elite = [0_u64; MAP_WIDTH];
+    let mut total: Weight = 0;
+    let mut elite: [Weight; MAP_WIDTH] = [0; MAP_WIDTH];
     for (&(_, layout), &weight) in &states {
         total += weight;
         for (column, count) in elite.iter_mut().enumerate() {
@@ -159,7 +208,7 @@ fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize)
     }
     #[expect(
         clippy::cast_precision_loss,
-        reason = "weights stay far below 2^52: at most 20^5 maps times 12^4"
+        reason = "a ratio of weights loses only digits a chance doesn't need"
     )]
     elite
         .iter()
@@ -171,7 +220,8 @@ fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize)
 /// being an elite, from what the player can see of the map: the kinds and
 /// danger numbers of the rooms entered, the danger numbers of the rooms they
 /// scouted, the shops in sight and the rooms in sight that are not shops,
-/// and how maps are generated. Empty on the last floor.
+/// which rooms entered are encounters, and how maps are generated. Empty on
+/// the last floor.
 ///
 /// ```
 /// use mineswept_run::{Run, elite_chances};
@@ -186,15 +236,19 @@ fn chances(seen: &[Seen], shops: &[ShopSeen; FLOOR_COUNT], current_floor: usize)
 #[must_use]
 pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
     let mut seen = Vec::new();
-    for floor in 0..map.floors() {
+    let mut entered_kinds = [None; FLOOR_COUNT];
+    for (floor, entered_kind) in entered_kinds.iter_mut().enumerate() {
         for column in 0..map.width() {
             let pos = MapPos::new(floor, column);
             match map.tile(pos) {
-                MapTile::Entered { kind, danger } => seen.push(Seen {
-                    pos,
-                    elite: Some(kind == RoomKind::Elite),
-                    danger,
-                }),
+                MapTile::Entered { kind, danger } => {
+                    seen.push(Seen {
+                        pos,
+                        elite: Some(kind == RoomKind::Elite),
+                        danger,
+                    });
+                    *entered_kind = Some(kind);
+                }
                 MapTile::Scouted { danger, .. } => seen.push(Seen {
                     pos,
                     elite: None,
@@ -219,7 +273,14 @@ pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
             }
         }
     }
-    chances(&seen, &shops, map.current().floor)
+    // Whether the room entered on each floor is its encounter, for rooms
+    // that could have been: neither an elite nor a shop.
+    let encounters = entered_kinds.map(|kind| match kind? {
+        RoomKind::Ordinary => Some(false),
+        RoomKind::Encounter(_) => Some(true),
+        RoomKind::Elite | RoomKind::Shop => None,
+    });
+    chances(&seen, &shops, encounters, map.current().floor)
 }
 
 #[cfg(test)]
@@ -298,26 +359,14 @@ mod tests {
                         && room.column.abs_diff(column) <= 2
                 })
         };
-        let mut total = 0;
-        let mut elite = [0_u64; MAP_WIDTH];
+        let mut total = 0.0;
+        let mut elite = [0.0; MAP_WIDTH];
         for (layout, weight) in combos {
             let at = |floor: usize| layout.get(floor).copied().unwrap_or(0);
-            // Count the shop columns each floor could have drawn that agree
-            // with the shops seen: one in `free` each, scaled by 12.
-            let mut weight = weight;
-            for floor in (1..=top).filter(|&f| has_shop(f)) {
-                let free: Vec<usize> = (0..MAP_WIDTH)
-                    .filter(|&c| !is_elite(at(floor), c))
-                    .collect();
-                let fitting = free
-                    .iter()
-                    .filter(|&&shop| {
-                        (0..MAP_WIDTH).all(|c| {
-                            !sight(floor, c) || (c == shop) == (map.shop(floor) == Some(c))
-                        })
-                    })
-                    .count();
-                weight = weight * 12 * fitting as u64 / free.len() as u64;
+            #[expect(clippy::cast_precision_loss, reason = "small weights")]
+            let mut weight = weight as f64;
+            for floor in 0..=top {
+                weight *= drawn(map, path, &sight, at(floor), floor);
             }
             let fits = seen.iter().all(|room| {
                 let f = room.pos.floor;
@@ -335,11 +384,51 @@ mod tests {
                 }
             }
         }
-        #[expect(clippy::cast_precision_loss, reason = "small weights")]
-        elite
-            .iter()
-            .map(|&count| count as f64 / total as f64)
-            .collect()
+        elite.iter().map(|&count| count / total).collect()
+    }
+
+    /// How likely the generator was to draw `floor`'s shop and encounter
+    /// where the player saw them, or didn't, given the floor's elites
+    /// `layout`: every shop column and encounter it could have drawn, by
+    /// chance, kept if they agree with the shops in sight and with whether
+    /// the room entered there is the encounter.
+    #[expect(clippy::cast_precision_loss, reason = "small counts")]
+    fn drawn(
+        map: &Map,
+        path: &[MapPos],
+        sight: &dyn Fn(usize, usize) -> bool,
+        layout: Layout,
+        floor: usize,
+    ) -> f64 {
+        let free: Vec<usize> = (0..MAP_WIDTH).filter(|&c| !is_elite(layout, c)).collect();
+        let shops: Vec<Option<usize>> = if has_shop(floor) {
+            free.iter().map(|&c| Some(c)).collect()
+        } else {
+            vec![None]
+        };
+        let entered = path.iter().find(|room| room.floor == floor);
+        let mut fitting = 0.0;
+        for &shop in &shops {
+            let shop_fits = (0..MAP_WIDTH)
+                .all(|c| !sight(floor, c) || (Some(c) == shop) == (map.shop(floor) == Some(c)));
+            if !shop_fits {
+                continue;
+            }
+            let open: Vec<usize> = free.iter().copied().filter(|&c| Some(c) != shop).collect();
+            let p = encounter_percent(floor) as f64 / 100.0;
+            let mut outcomes = vec![(None, 1.0 - p)];
+            outcomes.extend(open.iter().map(|&c| (Some(c), p / open.len() as f64)));
+            for (encounter, chance) in outcomes {
+                let agrees = entered.is_none_or(|room| {
+                    matches!(map.kind(*room), RoomKind::Encounter(_))
+                        == (encounter == Some(room.column))
+                });
+                if agrees {
+                    fitting += chance / shops.len() as f64;
+                }
+            }
+        }
+        fitting
     }
 
     /// A run of `seed` moved along `columns`, one per floor after the first.
@@ -464,12 +553,13 @@ mod tests {
     #[test]
     fn a_known_shop_is_no_elite_and_crowds_its_neighbours() {
         let mut shops = [ShopSeen::default(); FLOOR_COUNT];
-        let blind = chances(&[], &shops, 0);
+        let none = [None; FLOOR_COUNT];
+        let blind = chances(&[], &shops, none, 0);
         shops[1] = ShopSeen {
             sight: 0b11111,
             at: Some(2),
         };
-        let seen = chances(&[], &shops, 0);
+        let seen = chances(&[], &shops, none, 0);
         assert_eq!(seen[2], 0.0);
         assert!(
             seen[1] > blind[1] && seen[3] > blind[3],
@@ -477,7 +567,7 @@ mod tests {
         );
         // A shop in sight elsewhere makes column 2 unknown again.
         shops[1].at = Some(0);
-        assert!(chances(&[], &shops, 0)[2] > 0.0);
+        assert!(chances(&[], &shops, none, 0)[2] > 0.0);
     }
 
     #[test]
@@ -514,9 +604,18 @@ mod tests {
             both_sides: true,
             sight_floors: 3,
         };
+        // Rooms entered on floors with an encounter: encounters, and not.
+        let (mut found, mut missed) = (0, 0);
         for seed in 0..40 {
             let map = Map::generate(seed);
             for columns in paths {
+                for (floor, &column) in columns.iter().enumerate() {
+                    match map.kind(MapPos::new(floor + 1, column)) {
+                        RoomKind::Encounter(_) => found += 1,
+                        RoomKind::Ordinary if map.encounter(floor + 1).is_some() => missed += 1,
+                        _ => {}
+                    }
+                }
                 for (relics, rules) in [
                     (vec![], PLAIN),
                     (vec![Relic::Spyglass, Relic::Compass], with_relics),
@@ -534,6 +633,44 @@ mod tests {
                     }
                 }
             }
+        }
+        assert!(found > 0 && missed > 0, "{found} {missed}");
+    }
+
+    #[test]
+    fn encounters_weigh_like_the_generator() {
+        // Over 4,000 maps, a floor-3 room that is neither an elite nor the
+        // shop is the encounter one time in `n`, `n` being how many such
+        // rooms the floor has: as `encounter_weight` says.
+        let mut by_free = [(0_u32, 0_u32); MAP_WIDTH + 1];
+        for seed in 0..4_000 {
+            let map = Map::generate(seed);
+            let floor = 2;
+            let open: Vec<usize> = (0..MAP_WIDTH)
+                .filter(|&c| {
+                    let kind = map.kind(MapPos::new(floor, c));
+                    kind != RoomKind::Elite && kind != RoomKind::Shop
+                })
+                .collect();
+            let column = open[usize::try_from(seed).unwrap() % open.len()];
+            let found = matches!(map.kind(MapPos::new(floor, column)), RoomKind::Encounter(_));
+            by_free[open.len()].0 += u32::from(found);
+            by_free[open.len()].1 += 1;
+        }
+        for free in [2, 3] {
+            let (found, total) = by_free[free];
+            let elites = MAP_WIDTH - 1 - free;
+            let layout: Layout = (1 << elites) - 1;
+            let weight = encounter_weight(2, Some(true), layout);
+            #[expect(clippy::cast_precision_loss, reason = "small counts")]
+            let (share, expected) = (
+                f64::from(found) / f64::from(total),
+                weight as f64 / ENCOUNTER_SCALE as f64,
+            );
+            assert!(
+                (share - expected).abs() < 0.05,
+                "{free}: {share} vs {expected}"
+            );
         }
     }
 }

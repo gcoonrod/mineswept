@@ -40,7 +40,10 @@ pub fn on_tile_click(
     let Ok(tile) = tiles.get(click.entity) else {
         return;
     };
-    let action = click_action(click.button, game.board_view().tile(tile.pos), tile.pos);
+    let Some(board) = game.board_view() else {
+        return;
+    };
+    let action = click_action(click.button, board.tile(tile.pos), tile.pos);
     latency.clicked = Some((real_time.elapsed(), frame_count.0));
     actions.write(PlayerAction(action));
 }

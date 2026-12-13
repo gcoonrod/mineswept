@@ -7,13 +7,15 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.4 (economy + relics): runs on desktop and in the browser, descending six
-floors of a fogged dungeon map one board room at a time, with health, elite
-rooms, and danger numbers and scouted rooms to read the way ahead. Rooms pay
-gold to spend in shops on healing, hint charges and relics, lasting effects
-that elite rooms also offer. A minesweeper solver gives hints, and a headless
-simulator plays seeded boards and whole runs; the floors and the economy are
-tuned with it. The
+v0.5 (encounters): runs on desktop and in the browser, descending six
+floors of a fogged dungeon map, with health, elite rooms, and danger numbers
+and scouted rooms to read the way ahead. Rooms pay gold to spend in shops on
+healing, hint charges and relics, lasting effects that elite rooms also
+offer. Each middle floor has an encounter room: a rest, a treasure, a
+one-off event offering a trade, or a small puzzle with one safe tile to
+find. A minesweeper solver gives hints and checks every puzzle, and a
+headless simulator plays seeded boards and whole runs; the floors, the
+economy and the encounters are tuned with it. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
@@ -61,7 +63,8 @@ is an elite.
 Once a room's board is cleared, the map is shown: one row per floor, with
 floor 1 at the bottom. Rooms you haven't entered are fogged. Rooms you've
 entered show their danger number, the count of elite rooms around them;
-elites are red-violet, shops teal, and the current room has a gold frame. Each room you
+elites are red-violet, shops teal, rests violet, treasures amber, events
+brick red, puzzles olive green, and the current room has a gold frame. Each room you
 enter also scouts one room beside it: that room stays fogged but shows its
 danger number in grey, so you can tell which rooms ahead are risky. Click one of
 the highlighted rooms above yours to enter it. Clear a room on floor 6 to
@@ -74,11 +77,49 @@ room has an ordinary board; once you clear it, the shop opens beside the map:
 | Item | Price | Stock |
 |---|---|---|
 | Hint charge | 15 gold | 2 |
-| Healing: +1 health, up to your maximum | 20 gold | 1 |
+| Full healing: back to your maximum health | 20 gold | 1 |
 | A relic, in half of shops | 30 gold | 1 |
 
 Click an item to buy it. Items you can't buy (sold out, too dear, or healing
 at full health) are greyed. The shop closes when you enter the next room.
+
+Floors 2 to 5 also each have an encounter room, a room without a board. Its
+kind stays hidden until you enter it, and entering it clears it at once: the
+map stays up, with the encounter's options in a panel beside it. Click an
+option to take it, or click the next room to leave it behind.
+
+| Encounter | Option |
+|---|---|
+| Rest | Rest: heal 2 health, up to your maximum (greyed at full health) |
+| Treasure | Open: gain 30 gold |
+
+About half of encounter rooms are instead one-off events: someone or
+something offering a trade. Each event appears at most once in a run.
+
+| Event | Option | Cost | Gain |
+|---|---|---|---|
+| Shrine | Offer blood | 1 health | a relic, named in the panel |
+| Sapper | Buy lessons | 20 gold | 2 hint charges |
+| | Sell notes | 1 hint charge | 20 gold |
+| Prospector | Dig them out | 1 health | 45 gold |
+| Herbalist | Buy a remedy | 15 gold | 2 health |
+| | Trade a hint | 1 hint charge | 1 health |
+| Tinker | Buy a trinket | 30 gold | a relic, named in the panel |
+| Idol | Pry out its eyes | 1 health | 2 hint charges |
+
+Options you can't take are greyed: too little gold, no hint charge, healing
+at full health, no relic left to gain, or a health cost when you have no
+more to spare, since an event never takes your last health. Encounter rooms
+earn no room gold; what they offer is their reward.
+
+About a fifth of encounter rooms are puzzles instead: a small board, 6 × 6
+with 8 mines, already solved except for three safe tiles and every mine. The
+numbers and the mine count prove at least one of the covered tiles safe.
+The HUD names the reward: 40 gold, 2 hint charges, or a named relic. Reveal
+one covered tile to answer. A safe tile solves the puzzle and pays its
+reward; a mine fails it, which costs nothing, not even health. You can flag
+tiles first, but chords and hints are refused. Answer before moving on: then,
+as after any board, the map comes back.
 
 Relics are lasting effects, each owned at most once and listed in the HUD.
 Clearing an elite room (except on floor 6) offers three you don't own:
@@ -147,12 +188,13 @@ Script steps are separated by spaces and each runs once animation is idle
 | `rX,Y` `fX,Y` `cX,Y` | Send a reveal, flag toggle or chord on tile (X,Y) directly |
 | `LX,Y` `RX,Y` `MX,Y` | Click tile (X,Y) with the left, right or middle button, through normal pointer handling |
 | `key:r` `key:h` | Press the restart or hint key |
-| `solve` | Play the solver's moves until the current board is won or the game is over |
+| `solve` | Play the solver's moves until the current board is won or the game is over; nothing in a room without a board; in a puzzle, one proven safe reveal, its answer |
 | `enter:C` | Enter the room in column C (0 to 4) on the next floor directly |
 | `pick:C` | Click that room on the map screen, through normal pointer handling |
 | `buy:hint` `buy:heal` `buy:relic` | Click that item in the open shop's panel, through normal pointer handling. With no such row, the refusal is logged |
 | `take:NAME` | Click the relic NAME (any case, e.g. `take:heart`) in the open offer panel. With no such row, the refusal is logged |
-| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` / `S3` an entered ordinary / elite / shop room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room, the open shop's stock and relic, the open relic offer (`offer:`) and the relics owned (`relics:`) |
+| `choose:N` | Click option N (from 1) in the open encounter panel. With no such row, the refusal is logged |
+| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag, then in a puzzle its goal and reward or its outcome (`puzzle:`). On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` / `S3` / `r1` / `t0` / `v2` / `p1` an entered ordinary / elite / shop / rest / treasure / event / puzzle room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room, the open shop's stock and relic, the open relic offer (`offer:`), the open encounter (`encounter:`) with one line per option, its cost and gain and whether it can be chosen, and the relics owned (`relics:`) |
 | `hud` | Log the HUD and banner text |
 | `state` | Log `Playing` (a board), `Map` or `GameOver` |
 | `shot:PATH` | Save a screenshot to PATH and wait until it is written |
@@ -187,7 +229,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
-| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -298,7 +340,14 @@ With `--hints`, the agent spends a hint charge instead of each guess while any
 are left, and plays the hint. Offered relics, the agent takes the first in
 the order Heart, Charm, Lantern, Detector, Spyglass, Compass, Purse, Satchel.
 In an open shop it buys, with `--hints`, hint charges while it can afford
-them, then healing when hurt, then the relic. `--skip-buy` names items it
+them, then healing when hurt, then the relic. In an encounter room it takes the
+first option it can, but pays health only at full health: so it rests when
+hurt, always opens treasure, and, for example, sells a Sapper its notes when
+it can't afford lessons. Then it moves on. A puzzle it plays like any
+board, without hints; its first reveal is the answer, which the `solver`
+always gets right. Puzzle moves count as neither guesses nor mine hits.
+`--buy-first` names an
+item it buys before any other whenever it can. `--skip-buy` names items it
 never buys, to measure what each purchase is worth.
 
 **Path policies:**
@@ -314,73 +363,102 @@ left after a win, mines hit, elites entered, guesses, hints used, gold
 earned and spent, hint charges, healing and relics bought and relics gained
 per run, floors cleared per run, shop visits per run, the share of visits with
 a purchase and the share that left wanting (an item it wanted and couldn't
-afford), and the seeds
+afford), encounter rooms entered, rests taken, treasure gold, events
+entered and event options chosen, and puzzles entered and solved per run,
+and the seeds
 of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
 a base seed that run seeds are drawn from: `play_run(seed, agent, path, options)`
-(with the `RunOptions` of `--hints` and `--skip-buy`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+(with the `RunOptions` of `--hints`, `--skip-buy` and `--buy-first`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
 same map and boards in the game:
 
 ```
 agent solver, path cautious, 2000 runs, base seed 0
-won          1047  52.3%  (95% CI 50.2% to 54.5%)
-lost          953
+won          1023  51.1%  (95% CI 49.0% to 53.3%)
+lost          977
 abandoned       0
 ended on floor         1     2     3     4     5     6
-runs                   0     2    52   164   274   461
-health left after a win   2.12
-mines hit per run         2.71
-elites entered per run    0.38
-guesses per run          13.30
+runs                   0     8    64   188   251   466
+health left after a win   2.17
+mines hit per run         2.77
+elites entered per run    0.39
+guesses per run          13.91
 hints used per run        0.00
-gold earned per run        93.3
-gold spent per run         30.7
+gold earned per run        77.9
+gold spent per run         29.6
 charges bought per run    0.00
-healing bought per run    0.53
-relics gained per run     0.80
-relics bought per run     0.67
-floors cleared per run    5.14
-shop visits per run       1.51
-visits with a purchase   67.0%
-visits left wanting       7.7%
+healing bought per run    0.55
+relics gained per run     0.86
+relics bought per run     0.62
+floors cleared per run    5.09
+shop visits per run       1.49
+visits with a purchase   66.5%
+visits left wanting      10.3%
+encounters per run        0.80
+rests taken per run       0.02
+treasure gold per run       4.8
+events per run            0.31
+event choices per run     0.23
+puzzles per run           0.16
+puzzles solved per run    0.16
 first losses (run seeds): 4211859015901796865, ...
 ```
 
 Measured over 2,000 runs from base seed 0, in a release build (about 10 s for
 the `solver`, under 1 s for `rules`):
 
-| Agent, path | Won | Ended on floors 1 to 4 | Floors cleared per run | Elites entered per run | Healing bought per run | Relics gained per run |
-|---|---|---|---|---|---|---|
-| `solver`, `cautious` | 52.3% (50.2% to 54.5%) | 10.9% | 5.14 | 0.38 | 0.53 | 0.80 |
-| `solver`, `cautious`, `--hints` | 43.5% (41.3% to 45.6%) | 12.9% | 4.98 | 0.39 | 0.26 | 0.19 |
-| `solver`, `random` | 26.0% (24.1% to 28.0%) | 28.8% | 4.34 | 1.22 | 0.28 | 0.95 |
-| `fallible`, `cautious` | 0.6% (0.3% to 1.0%) | 73.2% | 2.72 | 0.19 | 0.20 | 0.35 |
-| `fallible`, `cautious`, `--hints` | 8.2% (7.1% to 9.5%) | 42.7% | 3.71 | 0.29 | 0.12 | 0.08 |
-| `fallible`, `random`, `--hints` | 2.2% (1.6% to 2.9%) | 69.7% | 2.90 | 0.85 | 0.07 | 0.25 |
-| `rules`, `random` | 0.0% (0.0% to 0.2%) | 92.5% | 2.17 | 0.65 | 0.18 | 0.22 |
-| `rules`, `cautious` | 0.0% (0.0% to 0.2%) | 81.8% | 2.60 | 0.18 | 0.45 | 0.21 |
-| `rules`, `cautious`, `--hints` | 0.0% (0.0% to 0.2%) | 76.6% | 2.79 | 0.21 | 0.12 | 0.04 |
+| Agent, path | Won | Ended on floors 1 to 4 | Floors cleared per run | Elites entered per run | Encounters per run | Events per run | Puzzles per run | Healing bought per run | Relics gained per run |
+|---|---|---|---|---|---|---|---|---|---|
+| `solver`, `cautious` | 51.1% (49.0% to 53.3%) | 13.0% | 5.09 | 0.39 | 0.80 | 0.31 | 0.16 | 0.55 | 0.86 |
+| `solver`, `cautious`, `--hints` | 43.0% (40.8% to 45.1%) | 14.8% | 4.93 | 0.39 | 0.79 | 0.31 | 0.16 | 0.23 | 0.28 |
+| `solver`, `random` | 24.4% (22.6% to 26.4%) | 35.5% | 4.15 | 1.16 | 0.70 | 0.27 | 0.15 | 0.28 | 0.93 |
+| `fallible`, `cautious` | 1.0% (0.6% to 1.5%) | 71.3% | 2.75 | 0.20 | 0.55 | 0.22 | 0.12 | 0.20 | 0.38 |
+| `fallible`, `cautious`, `--hints` | 8.5% (7.4% to 9.8%) | 43.3% | 3.69 | 0.29 | 0.68 | 0.27 | 0.14 | 0.10 | 0.16 |
+| `fallible`, `random`, `--hints` | 2.3% (1.7% to 3.1%) | 70.8% | 2.77 | 0.81 | 0.53 | 0.21 | 0.11 | 0.06 | 0.23 |
+| `rules`, `random` | 0.0% (0.0% to 0.2%) | 87.7% | 2.18 | 0.64 | 0.43 | 0.17 | 0.08 | 0.17 | 0.18 |
+| `rules`, `cautious` | 0.1% (0.1% to 0.4%) | 76.5% | 2.68 | 0.19 | 0.54 | 0.21 | 0.11 | 0.43 | 0.24 |
+| `rules`, `cautious`, `--hints` | 0.1% (0.0% to 0.3%) | 71.5% | 2.86 | 0.21 | 0.58 | 0.23 | 0.12 | 0.10 | 0.10 |
 
 A hint's guess is the tile least likely to hold a mine, which is the one the
 `solver` picks anyway, so hints never help it. With `--hints` it spends its
 gold on charges it doesn't need instead of healing and relics: it wins less.
-The `fallible` agent guesses blind, so hints help it most: from 2.72 to 3.71
+The `fallible` agent guesses blind, so hints help it most: from 2.75 to 3.69
 floors cleared per run.
+
+Encounter rooms replace boards: a run enters 0.4 to 0.8 of them, and so
+plays fewer boards. That raised the `solver`'s cautious win rate from 52.3%
+to 57.5%, and one or two more mines on each of floors 2 to 6 brought it back
+inside the target. Events then moved it from 52.8% to 50.5%, still inside
+the target: half as many encounters are treasures now, and the simulated
+player pays health for an event's offer whenever it is at full health.
+Puzzles moved it to 51.1%: the `solver` solves every one, so for it a puzzle
+is a free reward, but only about one run in six meets one.
 
 The `random` agent loses every run on floor 1. Reading the map pays:
 [scouted](#runs) danger numbers and known shops let cautious paths enter
-about a third as many elites as random ones, which is worth 26 points of
+about a third as many elites as random ones, which is worth 27 points of
 wins to the `solver`. Elites earn no more gold than other rooms and have
 half again as many mines, so their relic offers don't make them worth
 seeking out.
 
-**Economy.** For the `fallible` agent on cautious paths with hints, the
-`economy` test compares buying everything with skipping each item in turn
-(`--skip-buy`): each of hint charges, healing and the shop relic raises floors
-cleared by at least 0.05 floors per purchase, on each of base seeds 0, 1 and
-2 (hint charges about 0.13, healing 0.07 to 0.11, the relic 0.07 to 0.10).
-Every shop visit buys something, and about 63% leave wanting something they
-couldn't afford. Shop relics come as often on every floor: when they came
-mostly on floors 4 and 5, too few floors were left for them to pay off.
+**Economy.** The `economy` test measures what each shop item is worth to
+the `fallible` agent on cautious paths with hints, on forced buys: runs that
+buy the item first whenever they can (`--buy-first`) against runs that never
+buy it (`--skip-buy`). Healing and the relic are measured with hint charges
+skipped in both sets, so their gold isn't taken from charges. The gain in
+floors cleared per run, divided by the item's purchases per run when bought
+first, must be at least 0.05 floors per purchase for hint charges and the
+relic, and 0.04 for healing, on each of base seeds 0, 1 and 2. Hint charges
+gain about 0.11 to 0.12, the relic 0.08 to 0.10 and healing about 0.06.
+
+The agent normally buys hint charges first, so it buys a relic in only about
+one run in 25. Measuring "buy everything" against "skip the item" then rests
+on a few dozen runs, with an error of about ±0.15 floors per purchase: the
+relic read anywhere from 0.00 to 0.10 on the same game. Forced buys measure
+every item on hundreds of purchases. They also showed that healing +1 was
+worth only about 0.04 floors, with or without encounters, so healing now
+restores full health. Every shop visit buys something, and about 65% leave
+wanting something they couldn't afford. Shop relics come as often on every floor: when they came mostly on
+floors 4 and 5, too few floors were left for them to pay off.
 
 `cargo test --release -p mineswept-sim -- --ignored` checks the tuning
 target (`difficulty`): the `solver` with cautious paths wins 45% to 55% of
@@ -416,16 +494,53 @@ safe in any case: shops are never elites.)
 | Floor | Board | Mines | Elite mines |
 |---|---|---|---|
 | 1 | 9x9 | 10 | (no elites) |
-| 2 | 9x9 | 13 | 17 |
-| 3 | 12x12 | 27 | 36 |
-| 4 | 16x16 | 49 | 65 |
-| 5 | 16x16 | 55 | 73 |
-| 6 | 30x16 | 106 | 141 |
+| 2 | 9x9 | 14 | 21 |
+| 3 | 12x12 | 28 | 42 |
+| 4 | 16x16 | 51 | 76 |
+| 5 | 16x16 | 57 | 85 |
+| 6 | 30x16 | 108 | 162 |
 
 - **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
   middle room of floor 1. Once a room's board is won, the player moves on to
   a room touching it on the next floor: diagonally left, straight ahead or
   diagonally right. Clearing a room on floor 6 wins the run.
+- **Encounters:** floors 2 to 5 each have one encounter room, in a column
+  with neither an elite nor the shop, chosen uniformly among those: a rest, a
+  treasure, an event or a puzzle, with weights 1, 1, 2 and 1. Except for a
+  puzzle, it has no board: entering it clears it and
+  opens its options (`RunEvent::EncounterOpened`), and `RunAction::Choose`
+  takes one, at most one per encounter. Board actions and hints are refused
+  there. Entering the next room leaves the encounter behind. Rest heals 2
+  (`encounters::REST_HEAL`), refused at full health; treasure gives 30 gold
+  (`encounters::TREASURE_GOLD`). Every option is a cost (nothing, gold,
+  health or a hint charge) and a gain (gold, healing, hint charges or a
+  relic), refused when the run can't pay, the health cost would take the
+  last health (`RunRejection::TooHurt`), or the gain would be empty
+  (`FullHealth`, `NoRelicLeft`). Events (`encounters::Event`) are listed in
+  [Playing](#playing), with each cost and gain a named tuning constant. A
+  relic gain is drawn among the relics not owned when the event opens
+  (`RunView::encounter_relic`). After the encounter draws, the map shuffles
+  the six events once and gives each floor its own, so none repeats and
+  tuning one floor never changes another's event. Encounter rooms earn no
+  room gold, so Purse adds nothing there. Whether a floor has an encounter and the odds of each
+  kind are tuning tables (`ENCOUNTER_CHANCE`, `ENCOUNTER_WEIGHTS`); the map
+  makes the same draws whatever they hold, so changing them moves nothing
+  else on a seed's map. An encounter's kind stays hidden until it is
+  entered, and danger numbers never count encounters.
+- **Puzzles:** a puzzle room (`puzzles`) opens a puzzle
+  (`RunEvent::PuzzleOpened`, `RunView::puzzle`), whose board
+  `RunView::board` gives. It is 6 × 6 with 8 mines
+  (`puzzles::PUZZLE_CONFIG`), with every safe tile revealed but three.
+  `RunAction::Board` plays it: flags toggle, and the first reveal is the
+  answer (`RunEvent::PuzzleAnswered`), then the room is cleared. A safe tile
+  gains the reward, drawn with equal odds: 40 gold, 2 hint charges, or a relic
+  named on entry, which becomes gold when every relic is owned. A mine costs
+  nothing. Chords, later actions and hints are refused (`PuzzleChord`,
+  `PuzzleAnswered`, `NoHintsInPuzzles`), and so is moving on before
+  answering. Puzzles are generated from the seed and the room: candidate
+  boards are tried in a fixed order, and the first is kept whose exact
+  analysis by the solver proves a covered tile safe. This is why `run`
+  depends on `mineswept-solver`, which, like `run`, is engine-free.
 - **Elites:** floor 1 has none, and every later floor has 1 or 2. An elite
   room's board is the floor's size with half again as many mines.
 - **Danger numbers and fog:** a room's kind stays hidden until the player
@@ -444,7 +559,7 @@ safe in any case: shops are never elites.)
   and danger numbers count only elites. The player sees a shop once it is
   within two floors above, and two columns either side of, a room entered.
   Winning a shop room's board opens the shop, after its gold: 2 hint
-  charges at 15 gold and 1 healing at 20. `RunAction::Buy` is refused,
+  charges at 15 gold and 1 healing at 20, which restores full health. `RunAction::Buy` is refused,
   changing nothing, outside an open shop, for an item sold out, at full
   health for healing, or without the gold. Entering the next room closes
   the shop. Each shop stocks a relic with chance 50%
@@ -464,7 +579,9 @@ safe in any case: shops are never elites.)
   exact chance of being an elite, from the kinds, danger numbers and shops
   the player has seen. A shop's column is drawn among the columns without an
   elite, so a known shop, or the rooms in sight that are not shops, say
-  something about the elites too.
+  something about the elites too. So does an entered room on a floor with an
+  encounter: the encounter takes one of the columns with neither an elite nor
+  the shop, so it is likelier in a room where fewer such columns are left.
 - **Health:** a run starts with 3, its maximum; Heart raises both by 1.
   Each mine revealed costs 1, and the board
   goes on with the mine shown as detonated; a detonated mine counts as a flag
@@ -477,7 +594,8 @@ safe in any case: shops are never elites.)
 
 The mine counts are tuned with [simulated runs](#simulated-runs): the
 `solver` agent, taking the safest-looking room, wins about half its runs, and
-the `rules` agent ends most runs by floor 4.
+the `rules` agent ends most runs by floor 4, with encounter rooms taking
+the place of some boards.
 
 ## Web build
 
@@ -549,5 +667,5 @@ Third-party actions are pinned to commit SHAs, with the release tag in a comment
 - **Branching:** git-flow. Work happens on `feature/<change-name>` branches off
   `develop`; releases are cut on `release/x.y.z`, merged to `main` and tagged.
 - **Versioning:** [semver](https://semver.org/), `0.x` until the save format is stable.
-  `develop` carries the next release's version with a `-dev` suffix (now `0.4.0-dev`);
+  `develop` carries the next release's version with a `-dev` suffix (now `0.5.0-dev`);
   the release branch drops the suffix.

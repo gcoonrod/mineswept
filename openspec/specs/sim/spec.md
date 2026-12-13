@@ -139,11 +139,15 @@ The simulator SHALL include a solver agent, named `solver`, that never flags. On
 - **THEN** the report shows how many no-guess boards were found and not found, and the mean number of attempts
 
 ### Requirement: Simulated runs
-The simulator SHALL play whole runs with a board agent, which plays each room's board, and a path policy, which chooses the next room once a room is cleared. Agents and policies SHALL see only the player's view of the run. A run SHALL end when it is won or lost, or be abandoned when a room's actions reach the board action limit or an action is refused.
+The simulator SHALL play whole runs with a board agent, which plays each room's board, and a path policy, which chooses the next room once a room is cleared. Rooms without a board SHALL be left to the encounter rules, not the board agent. Agents and policies SHALL see only the player's view of the run. A run SHALL end when it is won or lost, or be abandoned when a room's actions reach the board action limit or an action is refused.
 
 #### Scenario: Run to the end
 - **WHEN** the solver agent plays a run with either path policy
 - **THEN** the run ends won or lost, every room choice is reachable, and no action is refused
+
+#### Scenario: Through encounter rooms
+- **WHEN** many seeds are played with the solver agent and the random path policy
+- **THEN** some runs enter encounter rooms, and none is abandoned
 
 ### Requirement: Reproducible runs
 A simulated run SHALL be determined by its seed, its board agent and its path policy, with the same actions and result on every supported platform. Replaying its actions on a run with the same seed SHALL give the same events and final state.
@@ -188,7 +192,7 @@ Run `i` SHALL use the `i`-th value drawn from the batch's base seed.
 - **THEN** both reports are identical
 
 ### Requirement: Runs subcommand
-The simulator's command SHALL have a `runs` subcommand. It SHALL take a board agent (default `solver`), a path policy (`random` or `cautious`, default `cautious`), a run count (default 1000), a base seed (default 0), a `--hints` switch and a `--skip-buy` list of shop items (`hint`, `heal`, `relic`, comma-separated), and SHALL print the run statistics. Invalid arguments SHALL print what is wrong and a usage summary, and exit with status 2.
+The simulator's command SHALL have a `runs` subcommand. It SHALL take a board agent (default `solver`), a path policy (`random` or `cautious`, default `cautious`), a run count (default 1000), a base seed (default 0), a `--hints` switch, a `--skip-buy` list of shop items (`hint`, `heal`, `relic`, comma-separated) and a `--buy-first` shop item, and SHALL print the run statistics. Invalid arguments SHALL print what is wrong and a usage summary, and exit with status 2.
 
 #### Scenario: Run a batch of runs
 - **WHEN** `runs --agent rules --path random --runs 50 --seed 3` is run
@@ -210,6 +214,14 @@ The simulator's command SHALL have a `runs` subcommand. It SHALL take a board ag
 - **WHEN** `runs --skip-buy sword` is run
 - **THEN** it reports the unknown shop item and exits with status 2
 
+#### Scenario: Buying first
+- **WHEN** `runs --agent fallible --hints --skip-buy hint --buy-first relic --runs 50` is run
+- **THEN** the statistics show no hint charges bought, and relics bought per run above 0
+
+#### Scenario: Unknown first item
+- **WHEN** `runs --buy-first sword` is run
+- **THEN** it reports the unknown shop item and exits with status 2
+
 ### Requirement: Hints in simulated runs
 Simulated runs SHALL have a hint option. With it, whenever the board agent's move would be a guess and the run has a hint charge, the run SHALL spend the charge and play the hint instead: reveal a safe or guessed tile, or unflag a wrong flag. Without it, no charge is spent.
 
@@ -222,7 +234,7 @@ Simulated runs SHALL have a hint option. With it, whenever the board agent's mov
 - **THEN** it ends with all its hint charges
 
 ### Requirement: Shopping in simulated runs
-In a simulated run, whenever a shop opens, the agent SHALL first, when hints are on, buy hint charges while it can afford them, then buy healing if it is hurt and can afford it, then the shop's relic if it can afford it. A run MAY be told to skip items: it SHALL never buy a skipped item. Cautious paths SHALL treat a known shop as a room with elite chance 0. Purchases SHALL be run actions, so recorded runs replay exactly.
+In a simulated run, whenever a shop opens, the agent SHALL first, when hints are on, buy hint charges while it can afford them, then buy healing if it is hurt and can afford it, then the shop's relic if it can afford it. A run MAY be told to skip items: it SHALL never buy a skipped item. A run MAY be told to buy one item first: it SHALL buy that item before any other whenever it can. Cautious paths SHALL treat a known shop as elite chance 0. Purchases SHALL be run actions.
 
 #### Scenario: Healing first
 - **WHEN** a simulated run with 2 health and 45 gold reaches an open shop with a relic, with hints off
@@ -251,6 +263,10 @@ In a simulated run, whenever a shop opens, the agent SHALL first, when hints are
 #### Scenario: Skipping an item
 - **WHEN** a simulated run told to skip healing reaches an open shop with 2 health and 40 gold, with hints on
 - **THEN** it buys two hint charges and no healing
+
+#### Scenario: Buying an item first
+- **WHEN** a simulated run told to buy the relic first reaches an open shop with a relic, at full health with 45 gold, with hints on
+- **THEN** it buys the relic, then one hint charge
 
 ### Requirement: Relics in simulated runs
 In a simulated run, whenever relics are offered, the agent SHALL take the first of them in a fixed preference order. Taking SHALL be a run action, so recorded runs replay exactly.
@@ -292,3 +308,52 @@ A batch of seeded runs SHALL also report relics bought per run, the mean floors 
 #### Scenario: Skipped items are not wanted
 - **WHEN** a simulated run told to skip the relic leaves a shop whose relic it could not afford, having bought what else it wanted
 - **THEN** the visit does not count as leaving wanting
+
+### Requirement: Encounters in simulated runs
+In a simulated run, when an encounter is open, the simulated player SHALL choose the first of its options that it can, skipping any option that costs health unless it is at full health. So it rests if it can, that is, when below full health, and always opens treasure. Choosing SHALL be a run action, so recorded runs replay exactly. It SHALL then move on with its path policy.
+
+#### Scenario: Resting when hurt
+- **WHEN** a simulated run with 2 of 3 health enters a rest
+- **THEN** it rests, and then moves on
+
+#### Scenario: Not resting at full health
+- **WHEN** a simulated run at full health enters a rest
+- **THEN** it moves on without choosing
+
+#### Scenario: Opening treasure
+- **WHEN** a simulated run enters a treasure
+- **THEN** it opens it, and then moves on
+
+#### Scenario: Paying health only at full health
+- **WHEN** a simulated run enters a Prospector, once at full health and once with 2 of 3 health
+- **THEN** at full health it digs them out, and hurt it moves on without choosing
+
+#### Scenario: First option it can take
+- **WHEN** a simulated run with 10 gold and 2 hint charges enters a Sapper
+- **THEN** it sells notes, as it cannot pay for lessons, and then moves on
+
+### Requirement: Encounter statistics
+A batch of seeded runs SHALL also report the mean encounter rooms entered, rests taken and treasure gold gained per run, the mean events entered and event options chosen per run, and the mean puzzles entered and puzzles solved per run.
+
+#### Scenario: Encounters counted
+- **WHEN** a batch of 300 runs is played
+- **THEN** encounter rooms entered per run is above 0 and at most 4, rests taken per run is at most encounter rooms entered per run, and event options chosen per run is at most events entered per run, which is above 0 and at most encounter rooms entered per run
+
+#### Scenario: Puzzles counted
+- **WHEN** a batch of 300 runs is played with the solver agent
+- **THEN** puzzles entered per run is above 0 and at most encounter rooms entered per run, and puzzles solved per run equals puzzles entered per run
+
+### Requirement: Puzzles in simulated runs
+In a simulated run, the board agent SHALL play an open puzzle as it plays any board, seeing only the player's view; its first reveal answers the puzzle. Hints SHALL NOT be used in a puzzle, even with hints on. A puzzle's moves SHALL NOT count as board guesses, and a mine revealed in a puzzle SHALL NOT count as a mine hit. A run's gold and hint charges gained from puzzles SHALL be recorded, so its gold and hint charges can be accounted for.
+
+#### Scenario: Solver solves every puzzle
+- **WHEN** a simulated run with the solver agent enters a puzzle
+- **THEN** it reveals a tile the solver proves safe, the puzzle is solved, and it moves on
+
+#### Scenario: No hint in a puzzle
+- **WHEN** a simulated run with hints on and hint charges left enters a puzzle
+- **THEN** it spends no hint charge there
+
+#### Scenario: Failed puzzle is no mine hit
+- **WHEN** a simulated run reveals a mine in a puzzle
+- **THEN** its mine hits and its health are unchanged, and the puzzle is counted as entered but not solved

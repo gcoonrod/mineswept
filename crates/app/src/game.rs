@@ -34,10 +34,11 @@ impl Game {
     }
 
     /// The board being played: the current room's, or the single board.
-    pub fn board_view(&self) -> BoardView<'_> {
+    /// `None` in a run's room without a board.
+    pub fn board_view(&self) -> Option<BoardView<'_>> {
         match &self.play {
             Play::Run(run) => run.view().board(),
-            Play::Board(board) => board.view(),
+            Play::Board(board) => Some(board.view()),
         }
     }
 
@@ -109,6 +110,20 @@ impl Game {
         }
     }
 
+    /// Chooses the option at `index` in the run's open encounter.
+    ///
+    /// # Errors
+    ///
+    /// Why the run refused it, or that a single board has no encounters.
+    pub fn choose(&mut self, index: usize) -> Result<Vec<RunEvent>, String> {
+        match &mut self.play {
+            Play::Run(run) => run
+                .apply(RunAction::Choose(index))
+                .map_err(|rejection| format!("{rejection:?}")),
+            Play::Board(_) => Err("a single board has no encounters".into()),
+        }
+    }
+
     /// Spends a hint charge in a run. Single boards have free hints.
     ///
     /// # Errors
@@ -130,6 +145,42 @@ impl Game {
     }
 }
 
+/// A game in a run just entered into a puzzle on floor 2: the first seed
+/// with one next to the start whose first room the solver clears.
+#[cfg(test)]
+pub fn in_puzzle() -> Game {
+    use mineswept_core::{BoardStatus, TileView};
+    use mineswept_run::Encounter;
+    use mineswept_solver::analyse;
+
+    for seed in 0..3_000 {
+        let map = mineswept_run::Map::generate(seed);
+        let Some((column, Encounter::Puzzle)) = map.encounter(1) else {
+            continue;
+        };
+        if column.abs_diff(mineswept_run::START_COLUMN) > 1 {
+            continue;
+        }
+        let mut game = Game::new(None, seed);
+        while let Some(view) = game.board_view()
+            && view.status() != BoardStatus::Won
+        {
+            let analysis = analyse(view);
+            let next = analysis
+                .safe_tiles()
+                .find(|&at| view.tile(at) == Some(TileView::Hidden))
+                .unwrap_or_else(|| analysis.recommend().unwrap().pos);
+            if game.act(Action::Reveal(next)).is_err() {
+                break; // the run is over
+            }
+        }
+        if game.enter(column).is_ok() {
+            return game;
+        }
+    }
+    panic!("no puzzle next to the start in 3,000 seeds");
+}
+
 #[cfg(test)]
 mod tests {
     use mineswept_core::{BoardStatus, GameEvent, Pos, TileView};
@@ -143,7 +194,7 @@ mod tests {
     /// is lost. Returns whether the board was won.
     fn solve(game: &mut Game) -> bool {
         loop {
-            let view = game.board_view();
+            let view = game.board_view().unwrap();
             if view.status() == BoardStatus::Won {
                 return true;
             }
@@ -165,7 +216,10 @@ mod tests {
         assert_eq!((run.floor(), run.status()), (0, RunStatus::InProgress));
         assert_eq!(game.seed(), 5);
         assert_eq!(
-            (game.board_view().width(), game.board_view().height()),
+            (
+                game.board_view().unwrap().width(),
+                game.board_view().unwrap().height()
+            ),
             (9, 9)
         );
     }
@@ -175,7 +229,7 @@ mod tests {
         let mut game = Game::new(Some(BoardConfig::new(5, 4, 3)), 8);
         assert!(game.run_view().is_none());
         assert_eq!(game.seed(), 8);
-        assert_eq!(game.board_view().width(), 5);
+        assert_eq!(game.board_view().unwrap().width(), 5);
         let events = game.act(Action::ToggleFlag(Pos::new(0, 0))).unwrap();
         assert_eq!(
             events,
@@ -202,7 +256,7 @@ mod tests {
         let events = game.enter(3).unwrap();
         assert!(matches!(events[0], RunEvent::RoomEntered { .. }));
         assert_eq!(game.run_view().unwrap().position(), MapPos::new(1, 3));
-        assert_eq!(game.board_view().status(), BoardStatus::NotStarted);
+        assert_eq!(game.board_view().unwrap().status(), BoardStatus::NotStarted);
     }
 
     #[test]

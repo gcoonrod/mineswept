@@ -4,13 +4,15 @@
 //! of the rooms touching it on the next floor ([`Map::reachable`]). Each room
 //! has a danger number ([`Map::danger`]): how many of its neighbours are
 //! elites, like a minesweeper number. Floors 2 to 5 each have one shop
-//! ([`Map::shop`]). The player sees a room's kind and danger number only
+//! ([`Map::shop`]) and, by default, one encounter room ([`Map::encounter`]),
+//! a room without a board. The player sees a room's kind and danger number only
 //! once they have entered it, and a shop once it is in sight; see
 //! [`MapView`](crate::MapView).
 
 use mineswept_core::{BoardConfig, GameRng};
 
 use crate::FLOORS;
+use crate::encounters::{EVENT_COUNT, Event};
 
 /// Rooms on each floor of the map.
 pub const MAP_WIDTH: usize = 5;
@@ -53,6 +55,67 @@ pub enum RoomKind {
     Elite,
     /// The floor's ordinary board, and a shop once it is won.
     Shop,
+    /// An encounter: no room board. Its options open as soon as it is
+    /// entered, or, for a puzzle, its puzzle opens.
+    Encounter(Encounter),
+}
+
+impl RoomKind {
+    /// Whether rooms of this kind have a board to play.
+    #[must_use]
+    pub const fn has_board(self) -> bool {
+        !matches!(self, Self::Encounter(_))
+    }
+}
+
+/// What an encounter room holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Encounter {
+    /// A place to rest: heals.
+    Rest,
+    /// A chest: gives gold.
+    Treasure,
+    /// A one-off choice event: a trade.
+    Event(Event),
+    /// A puzzle: a small board, almost solved, asking which tile is safe.
+    Puzzle,
+}
+
+/// How many kinds of encounter there are: rest, treasure, event and
+/// puzzle, the width of [`ENCOUNTER_WEIGHTS`].
+pub const ENCOUNTER_KINDS: usize = 4;
+
+/// The chance, in percent, that a floor has an encounter room, by floor
+/// index. A tuning table: the map draws the same whatever it holds, so
+/// changing it moves nothing else.
+pub const ENCOUNTER_CHANCE: [u64; FLOOR_COUNT] = [0, 100, 100, 100, 100, 0];
+
+/// The weight of each encounter kind (rest, treasure, event, puzzle), by floor
+/// index. A tuning table, like [`ENCOUNTER_CHANCE`]; a floor whose
+/// weights are all 0 has no encounter.
+pub const ENCOUNTER_WEIGHTS: [[u64; ENCOUNTER_KINDS]; FLOOR_COUNT] = [
+    [0, 0, 0, 0],
+    [1, 1, 2, 1],
+    [1, 1, 2, 1],
+    [1, 1, 2, 1],
+    [1, 1, 2, 1],
+    [0, 0, 0, 0],
+];
+
+/// The encounter tables the map is drawn with: the defaults, or others in
+/// tests.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EncounterTables {
+    pub(crate) chance: [u64; FLOOR_COUNT],
+    pub(crate) weights: [[u64; ENCOUNTER_KINDS]; FLOOR_COUNT],
+}
+
+impl EncounterTables {
+    /// The tables in use: [`ENCOUNTER_CHANCE`] and [`ENCOUNTER_WEIGHTS`].
+    pub(crate) const DEFAULT: Self = Self {
+        chance: ENCOUNTER_CHANCE,
+        weights: ENCOUNTER_WEIGHTS,
+    };
 }
 
 /// Whether `floor` has a shop: every floor but the first and the last.
@@ -70,6 +133,8 @@ pub struct Map {
     scouts_left: [[bool; MAP_WIDTH]; FLOOR_COUNT],
     /// Each floor's shop column, on the floors that have one.
     shops: [Option<usize>; FLOOR_COUNT],
+    /// Each floor's encounter room, if it has one: its column and kind.
+    encounters: [Option<(usize, Encounter)>; FLOOR_COUNT],
 }
 
 impl Map {
@@ -83,12 +148,15 @@ impl Map {
     /// elites of a seed never move: see [`Map::scouted`]. Last come the
     /// shops, so that neither elites nor scout sides move: each floor with
     /// one ([`has_shop`]) puts it in a column without an elite, uniformly.
+    /// After the shops come the encounter rooms, so that nothing before them
+    /// moves: see [`ENCOUNTER_CHANCE`].
     #[must_use]
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "below(2) is 0 or 1, which fits in usize"
-    )]
     pub fn generate(run_seed: u64) -> Self {
+        Self::generate_with(run_seed, EncounterTables::DEFAULT)
+    }
+
+    /// [`Map::generate`], with the given encounter tables.
+    pub(crate) fn generate_with(run_seed: u64, tables: EncounterTables) -> Self {
         let mut rng = GameRng::new(run_seed ^ MAP_SALT);
         let mut elites = [[false; MAP_WIDTH]; FLOOR_COUNT];
         // Draw order is part of the map format: floors in order, each its
@@ -126,10 +194,57 @@ impl Map {
             let index = usize::try_from(rng.below(count)).expect("below 5");
             *shop = Some(free[index]);
         }
+        // Then three encounter draws on every floor, whatever the tables
+        // hold, so that tuning them never moves another floor's draws: a
+        // roll against the floor's chance, an index among the columns with
+        // neither an elite nor the shop, left to right, and a kind by weight.
+        let mut encounters = [None; FLOOR_COUNT];
+        let mut kinds: [Option<(usize, usize)>; FLOOR_COUNT] = [None; FLOOR_COUNT];
+        for floor in 0..FLOOR_COUNT {
+            let roll = rng.below(100);
+            let free: Vec<usize> = (0..MAP_WIDTH)
+                .filter(|&c| !elites[floor][c] && shops[floor] != Some(c))
+                .collect();
+            let count = u64::try_from(free.len()).expect("at most 5 columns");
+            let index = usize::try_from(rng.below(count)).expect("below 5");
+            let weights = tables.weights[floor];
+            let total: u64 = weights.iter().sum();
+            let mut pick = rng.below(total.max(1));
+            if roll >= tables.chance[floor] || total == 0 {
+                continue;
+            }
+            let kind = weights
+                .iter()
+                .position(|&weight| {
+                    let here = pick < weight;
+                    pick = pick.saturating_sub(weight);
+                    here
+                })
+                .expect("the pick is below the total weight");
+            kinds[floor] = Some((free[index], kind));
+        }
+        // Then one shuffle of the events, whatever the tables hold, giving
+        // each floor its own slot: no event repeats, and tuning one floor
+        // never changes another floor's event.
+        let mut events = Event::ALL;
+        rng.partial_shuffle(&mut events, EVENT_COUNT);
+        for (floor, encounter) in encounters.iter_mut().enumerate() {
+            let Some((column, kind)) = kinds[floor] else {
+                continue;
+            };
+            let kind = match kind {
+                0 => Encounter::Rest,
+                1 => Encounter::Treasure,
+                2 => Encounter::Event(events[floor]),
+                _ => Encounter::Puzzle,
+            };
+            *encounter = Some((column, kind));
+        }
         Self {
             elites,
             scouts_left,
             shops,
+            encounters,
         }
     }
 
@@ -145,6 +260,7 @@ impl Map {
             elites,
             scouts_left,
             shops: [None; FLOOR_COUNT],
+            encounters: [None; FLOOR_COUNT],
         }
     }
 
@@ -156,6 +272,16 @@ impl Map {
     #[must_use]
     pub fn shop(&self, floor: usize) -> Option<usize> {
         self.shops[floor]
+    }
+
+    /// The column and kind of `floor`'s encounter room, if it has one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `floor` is not below [`FLOOR_COUNT`].
+    #[must_use]
+    pub fn encounter(&self, floor: usize) -> Option<(usize, Encounter)> {
+        self.encounters[floor]
     }
 
     /// The room `pos` scouts: its neighbour on the same floor, to the left or
@@ -187,6 +313,10 @@ impl Map {
             RoomKind::Elite
         } else if self.shops[pos.floor] == Some(pos.column) {
             RoomKind::Shop
+        } else if let Some((_, kind)) =
+            self.encounters[pos.floor].filter(|&(column, _)| column == pos.column)
+        {
+            RoomKind::Encounter(kind)
         } else {
             RoomKind::Ordinary
         }
@@ -244,15 +374,17 @@ pub const fn elite_config(floor: usize) -> BoardConfig {
     BoardConfig::new(ordinary.width, ordinary.height, ordinary.mines + extra)
 }
 
-/// The board size and mine count of a room of `kind` on `floor`.
+/// The board size and mine count of a room of `kind` on `floor`, if it has
+/// a board.
 ///
 /// # Panics
 ///
 /// Panics if `floor` is not below [`FLOOR_COUNT`].
 #[must_use]
-pub const fn room_config(floor: usize, kind: RoomKind) -> BoardConfig {
+pub const fn room_config(floor: usize, kind: RoomKind) -> Option<BoardConfig> {
     match kind {
-        RoomKind::Ordinary | RoomKind::Shop => FLOORS[floor],
-        RoomKind::Elite => elite_config(floor),
+        RoomKind::Ordinary | RoomKind::Shop => Some(FLOORS[floor]),
+        RoomKind::Elite => Some(elite_config(floor)),
+        RoomKind::Encounter(_) => None,
     }
 }

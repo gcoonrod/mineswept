@@ -1,7 +1,7 @@
 //! Counters and the end banners, built with `bevy_ui`.
 
 use bevy::prelude::*;
-use mineswept_run::{MapTile, Relic, RoomKind, RunView};
+use mineswept_run::{Gain, MapTile, PuzzleView, Relic, RoomKind, RunView};
 
 use crate::game::Game;
 use crate::hint::{Hints, hint_text};
@@ -46,6 +46,8 @@ pub struct RunLine<'a> {
     pub elite: bool,
     /// The relics owned, in the order taken.
     pub relics: &'a [Relic],
+    /// The open puzzle, in a puzzle room.
+    pub puzzle: Option<PuzzleView>,
 }
 
 impl<'a> RunLine<'a> {
@@ -66,14 +68,38 @@ impl<'a> RunLine<'a> {
             hints: run.hint_charges(),
             elite,
             relics: run.relics(),
+            puzzle: run.puzzle(),
         }
+    }
+}
+
+/// What a puzzle's reward reads as: its gold, its hint charges, or its
+/// relic's name.
+pub fn reward_text(puzzle: PuzzleView) -> String {
+    match (puzzle.reward, puzzle.relic) {
+        (Gain::Gold(gold), _) => format!("{gold} gold"),
+        (Gain::HintCharges(1), _) => "1 hint charge".to_owned(),
+        (Gain::HintCharges(hints), _) => format!("{hints} hint charges"),
+        (Gain::Heal(heal), _) => format!("{heal} health"),
+        (Gain::Relic, Some(relic)) => relic.name().to_owned(),
+        (Gain::Relic, None) => "a relic".to_owned(),
+    }
+}
+
+/// The puzzle's line: its goal and reward, then whether it was solved.
+pub fn puzzle_text(puzzle: PuzzleView) -> String {
+    match puzzle.answer {
+        None => format!("Puzzle: reveal a safe tile for {}", reward_text(puzzle)),
+        Some(answer) if answer.solved => format!("Puzzle solved: {}", reward_text(puzzle)),
+        Some(_) => "Puzzle failed: no reward, no health lost".to_owned(),
     }
 }
 
 /// The HUD's counter text, without the hint line.
 ///
 /// - In a run's room: floor, health, gold, mines, flags, hint charges left
-///   and the run's seed, then `Elite` in an elite room.
+///   and the run's seed, then `Elite` in an elite room. In a puzzle, a
+///   second line gives the puzzle's goal and reward, or its outcome.
 /// - On the map: the cleared floor, health, gold, hint charges and seed, and
 ///   on a second line where to go next.
 /// - In a run with relics, a last line lists them.
@@ -109,6 +135,10 @@ pub fn hud_text(
         if run.elite {
             text.push_str("   Elite");
         }
+        if let Some(puzzle) = run.puzzle {
+            text.push('\n');
+            text.push_str(&puzzle_text(puzzle));
+        }
         text
     };
     if !run.relics.is_empty() {
@@ -127,12 +157,14 @@ fn update_counters(
     state: Res<State<AppState>>,
     mut counters: Single<&mut Text, With<Counters>>,
 ) {
-    let view = game.board_view();
+    let (mines, flags) = game
+        .board_view()
+        .map_or((0, 0), |view| (view.mine_count(), view.flags_placed()));
     counters.0 = hud_text(
         game.run_view().map(RunLine::of),
         *state.get(),
-        view.mine_count(),
-        view.flags_placed(),
+        mines,
+        flags,
         hints.used,
         game.seed(),
     );
@@ -184,7 +216,57 @@ mod tests {
         hints: 1,
         elite: false,
         relics: &[],
+        puzzle: None,
     };
+
+    #[test]
+    fn puzzle_lines() {
+        use mineswept_core::Pos;
+        use mineswept_run::PuzzleAnswer;
+        let open = PuzzleView {
+            reward: Gain::HintCharges(2),
+            relic: None,
+            answer: None,
+        };
+        let line = |puzzle| RunLine {
+            puzzle: Some(puzzle),
+            ..ROOM
+        };
+        let text = hud_text(Some(line(open)), AppState::Playing, 8, 0, 0, 42);
+        assert!(
+            text.ends_with("\nPuzzle: reveal a safe tile for 2 hint charges"),
+            "{text}"
+        );
+        let relic = PuzzleView {
+            reward: Gain::Relic,
+            relic: Some(Relic::Lantern),
+            ..open
+        };
+        assert_eq!(puzzle_text(relic), "Puzzle: reveal a safe tile for Lantern");
+        let answer = |solved| PuzzleAnswer {
+            pos: Pos::new(1, 1),
+            solved,
+        };
+        let gold = PuzzleView {
+            reward: Gain::Gold(40),
+            relic: None,
+            answer: Some(answer(true)),
+        };
+        assert_eq!(puzzle_text(gold), "Puzzle solved: 40 gold");
+        let failed = PuzzleView {
+            answer: Some(answer(false)),
+            ..gold
+        };
+        let text = hud_text(Some(line(failed)), AppState::Playing, 8, 0, 0, 42);
+        assert!(text.contains("Health 2/3"), "{text}");
+        assert!(
+            text.ends_with("\nPuzzle failed: no reward, no health lost"),
+            "{text}"
+        );
+        // On the map, the puzzle's line is gone.
+        let text = hud_text(Some(line(gold)), AppState::Map, 8, 0, 0, 42);
+        assert!(!text.contains("Puzzle"), "{text}");
+    }
 
     #[test]
     fn room() {

@@ -5,11 +5,12 @@
 //! entered never show their kind, so the screen never tells an elite from an
 //! ordinary room before the player enters it; scouted rooms show only their
 //! danger number, on the fogged colour. Known shops carry a shop mark, and
-//! the open shop's panel or an elite's relic offer is drawn beside the map:
-//! see [`crate::panel`].
+//! the open shop's panel, an elite's relic offer or an encounter's options
+//! are drawn beside the map: see [`crate::panel`]. An encounter room, which
+//! has no board, is played from this screen.
 
 use bevy::prelude::*;
-use mineswept_run::{FLOOR_COUNT, MAP_WIDTH, MapPos, MapTile, RoomKind};
+use mineswept_run::{Encounter, FLOOR_COUNT, MAP_WIDTH, MapPos, MapTile, RoomKind};
 
 use crate::camera::FitArea;
 use crate::game::Game;
@@ -29,6 +30,14 @@ const ORDINARY: Color = Color::srgb(0.84, 0.86, 0.9);
 const ELITE: Color = Color::srgb(0.66, 0.2, 0.42);
 /// Shops are teal, apart from the gold frame of the current room.
 pub const SHOP: Color = Color::srgb(0.24, 0.58, 0.5);
+/// Rests are violet.
+pub const REST: Color = Color::srgb(0.45, 0.36, 0.7);
+/// Treasures are amber.
+pub const TREASURE: Color = Color::srgb(0.7, 0.5, 0.16);
+/// Events are brick red.
+pub const EVENT: Color = Color::srgb(0.6, 0.3, 0.22);
+/// Puzzles are olive green.
+pub const PUZZLE: Color = Color::srgb(0.47, 0.6, 0.2);
 /// The mark on a known shop not yet entered.
 pub const SHOP_MARK: Color = Color::srgb(0.48, 0.88, 0.74);
 /// The danger number of a scouted room: muted, on the fogged colour.
@@ -76,6 +85,10 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
                 RoomKind::Ordinary => (ORDINARY, label, number_color(danger)),
                 RoomKind::Elite => (ELITE, label, Color::WHITE),
                 RoomKind::Shop => (SHOP, label, Color::WHITE),
+                RoomKind::Encounter(Encounter::Rest) => (REST, label, Color::WHITE),
+                RoomKind::Encounter(Encounter::Treasure) => (TREASURE, label, Color::WHITE),
+                RoomKind::Encounter(Encounter::Event(_)) => (EVENT, label, Color::WHITE),
+                RoomKind::Encounter(Encounter::Puzzle) => (PUZZLE, label, Color::WHITE),
             }
         }
     };
@@ -112,7 +125,38 @@ pub fn map_area() -> Rect {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Map), spawn_map);
+    app.add_systems(OnEnter(AppState::Map), spawn_map)
+        .add_systems(Update, redraw_map.run_if(in_state(AppState::Map)));
+}
+
+/// Any entity of the map screen, so it can be redrawn.
+#[derive(Component)]
+struct MapPart;
+
+/// The room the map screen was drawn for.
+#[derive(Resource)]
+struct DrawnFor(MapPos);
+
+/// Redraws the map when the player enters a room without leaving the map
+/// screen: a room without a board.
+fn redraw_map(
+    mut commands: Commands,
+    game: Res<Game>,
+    drawn_for: Option<Res<DrawnFor>>,
+    parts: Query<Entity, With<MapPart>>,
+) {
+    let (Some(run), Some(drawn_for)) = (game.run_view(), drawn_for) else {
+        return;
+    };
+    // A room with a board leaves the map screen: the board's drawing owns
+    // the fitted area then, so the map must not replace it.
+    if !game.is_changed() || run.position() == drawn_for.0 || run.board().is_some() {
+        return;
+    }
+    for part in &parts {
+        commands.entity(part).despawn();
+    }
+    spawn_map(commands, game);
 }
 
 /// Draws the run's map as the player can see it, and fits it to the window.
@@ -120,15 +164,17 @@ fn spawn_map(mut commands: Commands, game: Res<Game>) {
     let Some(run) = game.run_view() else {
         return;
     };
+    commands.insert_resource(DrawnFor(run.position()));
     let map = run.map();
     let reachable: Vec<MapPos> = map.reachable().collect();
-    let area = if run.shop().is_some() || run.offer().is_some() {
+    let area = if run.shop().is_some() || run.offer().is_some() || run.encounter().is_some() {
         map_area().union(panel_area())
     } else {
         map_area()
     };
     commands.insert_resource(FitArea(area));
     commands.spawn((
+        MapPart,
         DespawnOnExit(AppState::Map),
         Sprite::from_color(CURRENT_FRAME, Vec2::splat(ROOM_SIZE + ROOM_GAP)),
         Transform::from_translation(room_translation(map.current()).extend(-0.5)),
@@ -148,6 +194,7 @@ fn spawn_map(mut commands: Commands, game: Res<Game>) {
                 ))
                 .id();
             let mut room = commands.spawn((
+                MapPart,
                 DespawnOnExit(AppState::Map),
                 MapRoom {
                     pos,
@@ -272,6 +319,32 @@ mod tests {
             false,
         );
         assert_eq!((elite.color, elite.label.as_str()), (ELITE, ""));
+    }
+
+    #[test]
+    fn entered_encounters_show_their_kind() {
+        let look = |encounter| {
+            room_look(
+                MapTile::Entered {
+                    kind: RoomKind::Encounter(encounter),
+                    danger: 1,
+                },
+                false,
+            )
+        };
+        let (rest, treasure) = (look(Encounter::Rest), look(Encounter::Treasure));
+        let event = look(Encounter::Event(mineswept_run::Event::Sapper));
+        let puzzle = look(Encounter::Puzzle);
+        assert_eq!((rest.color, rest.label.as_str()), (REST, "1"));
+        assert_eq!((treasure.color, treasure.label.as_str()), (TREASURE, "1"));
+        assert_eq!((event.color, event.label.as_str()), (EVENT, "1"));
+        assert_eq!((puzzle.color, puzzle.label.as_str()), (PUZZLE, "1"));
+        let others = [ORDINARY, ELITE, SHOP, FOGGED, REACHABLE, CURRENT_FRAME];
+        let kinds = [REST, TREASURE, EVENT, PUZZLE];
+        for (i, color) in kinds.iter().enumerate() {
+            assert!(!others.contains(color), "{color:?}");
+            assert!(!kinds[i + 1..].contains(color), "{color:?}");
+        }
     }
 
     #[test]
