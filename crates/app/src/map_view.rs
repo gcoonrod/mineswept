@@ -142,7 +142,9 @@ fn redraw_map(
     let (Some(run), Some(drawn_for)) = (game.run_view(), drawn_for) else {
         return;
     };
-    if !game.is_changed() || run.position() == drawn_for.0 {
+    // A room with a board leaves the map screen: the board's drawing owns
+    // the fitted area then, so the map must not replace it.
+    if !game.is_changed() || run.position() == drawn_for.0 || run.board().is_some() {
         return;
     }
     for part in &parts {
