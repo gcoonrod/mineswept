@@ -157,7 +157,7 @@ What the player may see of the map SHALL include, as known shops, the shop rooms
 - **THEN** the shops of floors 2, 3 and 4 are known
 
 ### Requirement: Encounter rooms
-Each of floors 2 to 5 SHALL have exactly one encounter room, in a column that holds neither an elite nor the shop, drawn uniformly among that floor's other columns. Floors 1 and 6 SHALL have no encounter room. Each encounter room's kind SHALL be drawn with even weights between rest and treasure. Its kind SHALL stay hidden until it is entered, and danger numbers SHALL count only elites, never encounters.
+Each of floors 2 to 5 SHALL have exactly one encounter room, in a column that holds neither an elite nor the shop, drawn uniformly among that floor's other columns. Floors 1 and 6 SHALL have no encounter room. Each encounter room's kind SHALL be drawn with weights 1, 1 and 2 for rest, treasure and event. Its kind SHALL stay hidden until it is entered, and danger numbers SHALL count only elites, never encounters.
 
 #### Scenario: One encounter per middle floor
 - **WHEN** the maps of many seeds are generated
@@ -169,7 +169,11 @@ Each of floors 2 to 5 SHALL have exactly one encounter room, in a column that ho
 
 #### Scenario: Both kinds
 - **WHEN** the encounter kinds of many seeds are counted
-- **THEN** about half are rests and half are treasures
+- **THEN** there are about as many rests as treasures
+
+#### Scenario: All kinds
+- **WHEN** the encounter kinds of many seeds are counted
+- **THEN** about a quarter are rests, a quarter treasures and half events
 
 #### Scenario: Hidden until entered
 - **WHEN** an encounter room is scouted, or in shop sight, but not entered
@@ -181,3 +185,10 @@ Whether each floor has an encounter room, and the weights of each encounter kind
 #### Scenario: Tables don't move the map
 - **WHEN** a map is generated with the encounter chance of one floor set to 0
 - **THEN** its elites, scout sides and shops, and the encounters of every other floor, are the same as with the default tables
+
+### Requirement: Events don't move the map
+Which event each event room holds SHALL be part of the map, determined by the run's seed alone. Adding events SHALL NOT move any seed's elites, scout sides, shops or encounter columns; only the kinds of some encounter rooms change.
+
+#### Scenario: Pinned map with events
+- **WHEN** the map of a fixed seed is generated
+- **THEN** its elites, scout sides, shops and encounter columns are those recorded before events were added, and its encounter kinds and events are those recorded for it
