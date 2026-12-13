@@ -5,8 +5,8 @@ use std::fmt;
 
 use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng, TileView};
 use mineswept_run::{
-    EncounterOption, FLOOR_COUNT, MAP_WIDTH, MapPos, Relic, RoomKind, Run, RunAction, RunEvent,
-    RunRejection, RunStatus, RunView, ShopItem, elite_chances,
+    Cost, Encounter, EncounterOption, FLOOR_COUNT, Gain, MAP_WIDTH, MapPos, Relic, RoomKind, Run,
+    RunAction, RunEvent, RunRejection, RunStatus, RunView, ShopItem, elite_chances,
 };
 use mineswept_solver::{HintKind, hint};
 
@@ -191,6 +191,18 @@ pub struct RunRecord {
     pub rests: u32,
     /// Gold gained from treasures.
     pub treasure_gold: u32,
+    /// Event rooms entered.
+    pub events: u32,
+    /// Event options chosen.
+    pub event_choices: u32,
+    /// Gold gained from event options.
+    pub event_gold: u32,
+    /// Gold spent on event options.
+    pub event_gold_spent: u32,
+    /// Hint charges gained from event options.
+    pub event_hints_gained: u32,
+    /// Hint charges given for event options.
+    pub event_hints_given: u32,
 }
 
 impl RunRecord {
@@ -370,6 +382,12 @@ impl RunRecord {
             encounters: 0,
             rests: 0,
             treasure_gold: 0,
+            events: 0,
+            event_choices: 0,
+            event_gold: 0,
+            event_gold_spent: 0,
+            event_hints_gained: 0,
+            event_hints_given: 0,
         }
     }
 
@@ -381,12 +399,9 @@ impl RunRecord {
             RunEvent::RoomEntered { kind, .. } => {
                 self.elites += u32::from(kind == RoomKind::Elite);
                 self.encounters += u32::from(!kind.has_board());
+                self.events += u32::from(matches!(kind, RoomKind::Encounter(Encounter::Event(_))));
             }
-            RunEvent::EncounterChosen {
-                option: EncounterOption::Rest { .. },
-                ..
-            } => self.rests += 1,
-            RunEvent::GoldGained { amount, .. } => self.treasure_gold += amount,
+            RunEvent::EncounterChosen { option, .. } => self.count_choice(option),
             RunEvent::GoldEarned { amount, .. } => self.gold_earned += amount,
             RunEvent::ShopOpened { .. } => *bought_here = false,
             RunEvent::Bought { item, .. } => {
@@ -403,12 +418,52 @@ impl RunRecord {
         }
     }
 
+    /// Counts an encounter option chosen: a rest, a treasure's gold, or an
+    /// event's choice with the gold it gained or cost. A choice is applied
+    /// whole, so its gold can be counted here.
+    fn count_choice(&mut self, option: EncounterOption) {
+        if option == Encounter::Rest.options()[0] {
+            self.rests += 1;
+            return;
+        }
+        let (gold, hints) = match option.gain {
+            Gain::Gold(gold) => (gold, 0),
+            Gain::HintCharges(hints) => (0, hints),
+            Gain::Heal(_) | Gain::Relic => (0, 0),
+        };
+        if option == Encounter::Treasure.options()[0] {
+            self.treasure_gold += gold;
+            return;
+        }
+        self.event_choices += 1;
+        self.event_gold += gold;
+        self.event_hints_gained += u32::from(hints);
+        match option.cost {
+            Cost::Gold(spent) => self.event_gold_spent += spent,
+            Cost::HintCharge => self.event_hints_given += 1,
+            Cost::None | Cost::Health(_) => {}
+        }
+    }
+
     /// Counts a shop visit as the run leaves the shop.
     fn leave_shop(&mut self, bought: bool, wanting: bool) {
         self.shop_visits += 1;
         self.shop_buys += u32::from(bought);
         self.shop_wanting += u32::from(wanting);
     }
+}
+
+/// The encounter option the simulated player chooses: the first that
+/// `can_choose` accepts, skipping any that costs health unless at full
+/// health. `None` moves on without choosing.
+fn encounter_choice(
+    options: &[EncounterOption],
+    can_choose: impl Fn(usize) -> bool,
+    full_health: bool,
+) -> Option<usize> {
+    (0..options.len()).find(|&index| {
+        can_choose(index) && (full_health || !matches!(options[index].cost, Cost::Health(_)))
+    })
 }
 
 /// Plays the run with `seed` to the end: a fresh `agent` plays each room's
@@ -444,8 +499,11 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions
             let view = run.view();
             if let Some(relic) = view.offer().and_then(preferred) {
                 RunAction::TakeRelic(relic)
-            } else if view.can_choose(0).is_ok() {
-                RunAction::Choose(0)
+            } else if let Some(index) = view.encounter().and_then(|encounter| {
+                let full = view.health() >= view.max_health();
+                encounter_choice(encounter.options(), |i| view.can_choose(i).is_ok(), full)
+            }) {
+                RunAction::Choose(index)
             } else if let Some(item) = next_purchase(|item| view.can_buy(item).is_ok(), options) {
                 RunAction::Buy(item)
             } else {
@@ -567,6 +625,10 @@ pub struct RunBatchReport {
     pub rests: u64,
     /// Gold gained from treasures over all runs.
     pub treasure_gold: u64,
+    /// Event rooms entered over all runs.
+    pub events: u64,
+    /// Event options chosen over all runs.
+    pub event_choices: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
 }
@@ -710,6 +772,18 @@ impl RunBatchReport {
         per(self.treasure_gold, self.runs)
     }
 
+    /// Mean event rooms entered per run.
+    #[must_use]
+    pub fn mean_events(&self) -> f64 {
+        per(self.events, self.runs)
+    }
+
+    /// Mean event options chosen per run.
+    #[must_use]
+    pub fn mean_event_choices(&self) -> f64 {
+        per(self.event_choices, self.runs)
+    }
+
     /// The share of runs that ended (lost or abandoned) before `floor`,
     /// 0-based: those that never cleared a room on it.
     #[must_use]
@@ -759,6 +833,8 @@ pub fn run_runs(
         encounters: 0,
         rests: 0,
         treasure_gold: 0,
+        events: 0,
+        event_choices: 0,
         first_losses: Vec::new(),
     };
     for _ in 0..runs {
@@ -771,6 +847,8 @@ pub fn run_runs(
         report.encounters += u64::from(record.encounters);
         report.rests += u64::from(record.rests);
         report.treasure_gold += u64::from(record.treasure_gold);
+        report.events += u64::from(record.events);
+        report.event_choices += u64::from(record.event_choices);
         report.hints_used += u64::from(record.hints_used);
         report.gold_earned += u64::from(record.gold_earned);
         report.gold_spent += u64::from(record.gold_spent);
@@ -868,6 +946,12 @@ impl RunBatchReport {
             "treasure gold per run    {:>6.1}",
             self.mean_treasure_gold()
         )?;
+        writeln!(f, "events per run           {:>5.2}", self.mean_events())?;
+        writeln!(
+            f,
+            "event choices per run    {:>5.2}",
+            self.mean_event_choices()
+        )?;
         Ok(())
     }
 }
@@ -960,7 +1044,7 @@ impl fmt::Display for RunBatchReport {
 #[cfg(test)]
 mod tests {
     use mineswept_run::relics::SATCHEL_HINTS;
-    use mineswept_run::{BASE_MAX_HEALTH, Encounter, STARTING_HINTS, Stock};
+    use mineswept_run::{BASE_MAX_HEALTH, Event, STARTING_HINTS, Stock};
 
     use super::*;
 
@@ -1199,11 +1283,13 @@ mod tests {
     }
 
     /// Simulated runs rest when hurt, never at full health, and always open
-    /// treasure, then move on; none is abandoned in an encounter room.
+    /// treasure; in events they take the first option they can, paying
+    /// health only at full health; then they move on. None is abandoned in
+    /// an encounter room.
     #[test]
     fn simulated_runs_meet_encounters() {
-        let (mut rested, mut passed, mut opened) = (0, 0, 0);
-        for seed in 0..40 {
+        let (mut rested, mut passed, mut opened, mut chose) = (0, 0, 0, 0);
+        for seed in 0..60 {
             let record = play_run(
                 seed,
                 AgentKind::Solver,
@@ -1218,7 +1304,8 @@ mod tests {
             let mut run = Run::new(seed);
             for (i, &action) in record.actions.iter().enumerate() {
                 if let Some(encounter) = run.view().encounter() {
-                    let hurt = run.view().health() < run.view().max_health();
+                    let view = run.view();
+                    let hurt = view.health() < view.max_health();
                     match (encounter, hurt) {
                         (Encounter::Treasure, _) | (Encounter::Rest, true) => {
                             assert_eq!(action, RunAction::Choose(0), "seed {seed} action {i}");
@@ -1229,15 +1316,68 @@ mod tests {
                             assert!(matches!(action, RunAction::Enter(_)), "seed {seed}");
                             passed += 1;
                         }
+                        (Encounter::Event(_), _) => {
+                            let expected = encounter_choice(
+                                encounter.options(),
+                                |i| view.can_choose(i).is_ok(),
+                                !hurt,
+                            );
+                            match expected {
+                                Some(index) => {
+                                    assert_eq!(action, RunAction::Choose(index), "seed {seed}");
+                                    chose += 1;
+                                }
+                                None => assert!(matches!(action, RunAction::Enter(_))),
+                            }
+                        }
                     }
                 }
                 run.apply(action).unwrap();
             }
         }
         assert!(
-            rested > 0 && passed > 0 && opened > 0,
-            "{rested} {passed} {opened}"
+            rested > 0 && passed > 0 && opened > 0 && chose > 0,
+            "{rested} {passed} {opened} {chose}"
         );
+    }
+
+    #[test]
+    fn paying_health_only_at_full_health() {
+        let options = Encounter::Event(Event::Prospector).options();
+        assert_eq!(encounter_choice(options, |_| true, true), Some(0));
+        assert_eq!(encounter_choice(options, |_| true, false), None);
+    }
+
+    #[test]
+    fn first_option_it_can_take() {
+        // With 10 gold and 2 hint charges, a Sapper's lessons (20 gold)
+        // are refused, so the simulated player sells notes.
+        let options = Encounter::Event(Event::Sapper).options();
+        assert_eq!(encounter_choice(options, |i| i == 1, true), Some(1));
+        assert_eq!(encounter_choice(options, |_| false, true), None);
+    }
+
+    #[test]
+    fn event_health_is_no_mine_hit() {
+        // A Prospector's health cost counts as an event choice, never a
+        // mine hit.
+        let mut record = RunRecord::new(0);
+        let option = Encounter::Event(Event::Prospector).options()[0];
+        let mut bought = false;
+        for event in [
+            RunEvent::EncounterChosen { index: 0, option },
+            RunEvent::HealthLost { health: 2 },
+            RunEvent::GoldGained {
+                amount: 45,
+                total: 45,
+            },
+        ] {
+            record.count(&event, &mut bought);
+        }
+        assert_eq!(record.mines_hit, 0);
+        assert_eq!(record.event_choices, 1);
+        assert_eq!(record.event_gold, 45);
+        assert_eq!(record.treasure_gold, 0);
     }
 
     #[test]
@@ -1252,7 +1392,12 @@ mod tests {
         let encounters = report.mean_encounters();
         assert!(encounters > 0.0 && encounters <= 4.0, "{encounters}");
         assert!(report.mean_rests() <= encounters);
+        let events = report.mean_events();
+        assert!(events > 0.0 && events <= encounters, "{events}");
+        assert!(report.mean_event_choices() <= events);
         let text = report.to_string();
+        assert!(text.contains("events per run"), "{text}");
+        assert!(text.contains("event choices per run"), "{text}");
         assert!(text.contains("encounters per run"), "{text}");
         assert!(text.contains("treasure gold per run"), "{text}");
     }
@@ -1272,7 +1417,9 @@ mod tests {
                 assert_eq!(run.view().health(), record.health);
                 assert_eq!(
                     run.view().gold(),
-                    record.gold_earned + record.treasure_gold - record.gold_spent
+                    record.gold_earned + record.treasure_gold + record.event_gold
+                        - record.gold_spent
+                        - record.event_gold_spent
                 );
                 let bought = |item| {
                     events
@@ -1371,8 +1518,9 @@ mod tests {
             let (run, _) = Run::replay(seed, &without.actions).unwrap();
             let satchel = u8::from(run.view().relics().contains(&Relic::Satchel));
             assert_eq!(
-                run.view().hint_charges(),
-                STARTING_HINTS + satchel * SATCHEL_HINTS
+                u32::from(run.view().hint_charges()),
+                u32::from(STARTING_HINTS + satchel * SATCHEL_HINTS) + without.event_hints_gained
+                    - without.event_hints_given
             );
 
             let with = play_run(
@@ -1394,7 +1542,9 @@ mod tests {
             assert_eq!(run.view().health(), with.health);
             assert_eq!(
                 run.view().gold(),
-                with.gold_earned + with.treasure_gold - with.gold_spent
+                with.gold_earned + with.treasure_gold + with.event_gold
+                    - with.gold_spent
+                    - with.event_gold_spent
             );
             let hints = with
                 .actions
@@ -1402,7 +1552,12 @@ mod tests {
                 .filter(|&&a| a == RunAction::Hint)
                 .count();
             assert_eq!(hints, usize::try_from(with.hints_used).unwrap());
-            assert!(with.hints_used <= u32::from(STARTING_HINTS) + with.hints_bought);
+            assert!(
+                with.hints_used
+                    <= u32::from(STARTING_HINTS + SATCHEL_HINTS)
+                        + with.hints_bought
+                        + with.event_hints_gained
+            );
             // A run that guessed at all spends its charges before guessing
             // unaided: the first guesses become hints.
             if without.guesses >= u32::from(STARTING_HINTS) {

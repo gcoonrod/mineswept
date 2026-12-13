@@ -25,8 +25,10 @@
 //! ([`RunAction::Buy`]) until the player moves on.
 //!
 //! Floors 2 to 5 also each have an encounter room, hidden until entered: a
-//! room without a board, which offers options instead ([`encounters`]). It
-//! is cleared as soon as it is entered; the player may choose an option
+//! room without a board, which offers options instead ([`encounters`]): a
+//! rest, a treasure, or a one-off choice event ([`Event`]) whose options
+//! trade health, gold or hint charges for something else. It is cleared as
+//! soon as it is entered; the player may choose an option
 //! ([`RunAction::Choose`]) before moving on.
 //!
 //! Relics ([`Relic`]) are lasting effects. Winning an elite's board offers
@@ -76,7 +78,7 @@ pub mod relics;
 mod tests;
 
 pub use chances::elite_chances;
-pub use encounters::{Encounter, EncounterOption};
+pub use encounters::{Cost, Encounter, EncounterOption, Event, Gain};
 pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_shop, room_config};
 pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
 
@@ -331,6 +333,8 @@ pub enum RunEvent {
     EncounterOpened {
         /// The encounter.
         encounter: Encounter,
+        /// The relic an option would gain, if one does and a relic is left.
+        relic: Option<Relic>,
     },
     /// An encounter's option was chosen; its effect follows.
     EncounterChosen {
@@ -343,6 +347,19 @@ pub enum RunEvent {
     Healed {
         /// Health now.
         health: u8,
+    },
+    /// Gold was spent other than in a shop: an encounter option's cost.
+    GoldSpent {
+        /// Gold spent.
+        amount: u32,
+        /// Gold now held.
+        total: u32,
+    },
+    /// Hint charges were given or gained other than by a hint or a shop:
+    /// an encounter option's cost or gain.
+    HintChargesChanged {
+        /// Charges now held.
+        charges: u8,
     },
     /// Gold was gained other than for clearing a room.
     GoldGained {
@@ -392,6 +409,10 @@ pub enum RunRejection {
     NoEncounter,
     /// The open encounter has no option at that index.
     NoSuchOption,
+    /// An option's health cost would take the last health.
+    TooHurt,
+    /// An option would gain a relic, and none is left to gain.
+    NoRelicLeft,
 }
 
 /// Where a run is.
@@ -428,6 +449,8 @@ pub struct Run {
     /// The open encounter: set when an encounter room is entered, until an
     /// option is chosen or the player moves on.
     encounter: Option<Encounter>,
+    /// The relic the open encounter names for its relic gain, if any.
+    encounter_relic: Option<Relic>,
     /// Whether Charm can still absorb a mine on this board.
     charm_ready: bool,
     status: RunStatus,
@@ -451,6 +474,7 @@ impl Run {
             relics: Vec::new(),
             offer: None,
             encounter: None,
+            encounter_relic: None,
             charm_ready: true,
             status: RunStatus::InProgress,
         }
@@ -535,31 +559,71 @@ impl Run {
                 self.offer = None;
                 Ok(vec![self.take_relic(relic)])
             }
-            RunAction::Choose(index) => {
-                let option = self.can_choose(index)?;
-                self.encounter = None;
-                let mut events = vec![RunEvent::EncounterChosen { index, option }];
-                match option {
-                    EncounterOption::Rest { heal } => {
-                        self.health = self
-                            .health
-                            .saturating_add(heal)
-                            .min(relics::max_health(&self.relics));
-                        events.push(RunEvent::Healed {
-                            health: self.health,
-                        });
-                    }
-                    EncounterOption::Treasure { gold } => {
-                        self.gold += gold;
-                        events.push(RunEvent::GoldGained {
-                            amount: gold,
-                            total: self.gold,
-                        });
-                    }
-                }
-                Ok(events)
+            RunAction::Choose(index) => self.choose(index),
+        }
+    }
+
+    /// Chooses the open encounter's option at `index`: pays its cost, then
+    /// applies its gain. See [`RunAction::Choose`].
+    fn choose(&mut self, index: usize) -> Result<Vec<RunEvent>, RunRejection> {
+        let option = self.can_choose(index)?;
+        let relic = self.encounter_relic;
+        self.encounter = None;
+        self.encounter_relic = None;
+        let mut events = vec![RunEvent::EncounterChosen { index, option }];
+        match option.cost {
+            Cost::None => {}
+            Cost::Gold(amount) => {
+                self.gold -= amount;
+                events.push(RunEvent::GoldSpent {
+                    amount,
+                    total: self.gold,
+                });
+            }
+            Cost::Health(amount) => {
+                self.health -= amount;
+                events.push(RunEvent::HealthLost {
+                    health: self.health,
+                });
+            }
+            Cost::HintCharge => {
+                self.hint_charges -= 1;
+                events.push(RunEvent::HintChargesChanged {
+                    charges: self.hint_charges,
+                });
             }
         }
+        match option.gain {
+            Gain::Heal(heal) => {
+                self.health = self
+                    .health
+                    .saturating_add(heal)
+                    .min(relics::max_health(&self.relics));
+                events.push(RunEvent::Healed {
+                    health: self.health,
+                });
+            }
+            Gain::Gold(gold) => {
+                self.gold += gold;
+                events.push(RunEvent::GoldGained {
+                    amount: gold,
+                    total: self.gold,
+                });
+            }
+            Gain::HintCharges(amount) => {
+                self.hint_charges = self.hint_charges.saturating_add(amount);
+                events.push(RunEvent::HintChargesChanged {
+                    charges: self.hint_charges,
+                });
+            }
+            Gain::Relic => {
+                // can_choose checked that a relic is named.
+                if let Some(relic) = relic {
+                    events.push(self.take_relic(relic));
+                }
+            }
+        }
+        Ok(events)
     }
 
     /// Whether the current room is cleared: its board is won, or it has
@@ -580,6 +644,7 @@ impl Run {
         self.shop = None;
         self.offer = None;
         self.encounter = None;
+        self.encounter_relic = None;
         self.charm_ready = true;
         let mut events = vec![RunEvent::RoomEntered {
             room,
@@ -593,8 +658,15 @@ impl Run {
                 self.status = RunStatus::Won;
                 events.push(RunEvent::RunWon);
             } else {
+                let relic = match encounter {
+                    Encounter::Event(event) if event.offers_relic() => {
+                        relics::event_relic(self.seed, room, &self.relics)
+                    }
+                    _ => None,
+                };
                 self.encounter = Some(encounter);
-                events.push(RunEvent::EncounterOpened { encounter });
+                self.encounter_relic = relic;
+                events.push(RunEvent::EncounterOpened { encounter, relic });
             }
         }
         events
@@ -602,8 +674,10 @@ impl Run {
 
     /// The option at `index` in the open encounter, if [`RunAction::Choose`]
     /// would accept it, and if not the first reason in this order: the run
-    /// is over, no encounter is open, no such option, or resting at full
-    /// health.
+    /// is over, no encounter is open, no such option, the cost can't be
+    /// paid (too little gold, no hint charge, or a health cost that would
+    /// take the last health), or the gain would be empty (healing at full
+    /// health, or no relic left).
     fn can_choose(&self, index: usize) -> Result<EncounterOption, RunRejection> {
         if self.status != RunStatus::InProgress {
             return Err(RunRejection::RunOver);
@@ -613,12 +687,21 @@ impl Run {
             .options()
             .get(index)
             .ok_or(RunRejection::NoSuchOption)?;
-        if matches!(option, EncounterOption::Rest { .. })
-            && self.health >= relics::max_health(&self.relics)
-        {
-            return Err(RunRejection::FullHealth);
+        match option.cost {
+            Cost::Gold(amount) if self.gold < amount => return Err(RunRejection::NotEnoughGold),
+            Cost::Health(amount) if self.health <= amount => return Err(RunRejection::TooHurt),
+            Cost::HintCharge if self.hint_charges == 0 => {
+                return Err(RunRejection::NoHintCharges);
+            }
+            Cost::None | Cost::Gold(_) | Cost::Health(_) | Cost::HintCharge => {}
         }
-        Ok(option)
+        match option.gain {
+            Gain::Heal(_) if self.health >= relics::max_health(&self.relics) => {
+                Err(RunRejection::FullHealth)
+            }
+            Gain::Relic if self.encounter_relic.is_none() => Err(RunRejection::NoRelicLeft),
+            _ => Ok(option),
+        }
     }
 
     /// Plays an action on the current room's board: see [`Run::apply`].
@@ -879,6 +962,14 @@ impl<'a> RunView<'a> {
     #[must_use]
     pub const fn encounter(&self) -> Option<Encounter> {
         self.run.encounter
+    }
+
+    /// The relic the open encounter would give for an option that gains a
+    /// relic: named when the encounter opens, `None` when no option gains
+    /// one or no relic is left.
+    #[must_use]
+    pub const fn encounter_relic(&self) -> Option<Relic> {
+        self.run.encounter_relic
     }
 
     /// Whether choosing the open encounter's option at `index` now would be

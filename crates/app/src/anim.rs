@@ -477,12 +477,21 @@ mod tests {
         for event in [
             entered,
             RunEvent::RoomCleared { room },
-            RunEvent::EncounterOpened { encounter },
+            RunEvent::EncounterOpened {
+                encounter,
+                relic: None,
+            },
             RunEvent::GoldGained {
                 amount: 30,
                 total: 30,
             },
             RunEvent::Healed { health: 3 },
+            RunEvent::GoldSpent {
+                amount: 20,
+                total: 10,
+            },
+            RunEvent::HintChargesChanged { charges: 4 },
+            RunEvent::HealthLost { health: 2 },
         ] {
             assert_eq!(flow(&event, true, false), Flow::Stay, "{event:?}");
         }
