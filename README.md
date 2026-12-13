@@ -7,13 +7,15 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.4 (economy + relics): runs on desktop and in the browser, descending six
-floors of a fogged dungeon map one board room at a time, with health, elite
-rooms, and danger numbers and scouted rooms to read the way ahead. Rooms pay
-gold to spend in shops on healing, hint charges and relics, lasting effects
-that elite rooms also offer. A minesweeper solver gives hints, and a headless
-simulator plays seeded boards and whole runs; the floors and the economy are
-tuned with it. The
+v0.5 (encounters): runs on desktop and in the browser, descending six
+floors of a fogged dungeon map, with health, elite rooms, and danger numbers
+and scouted rooms to read the way ahead. Rooms pay gold to spend in shops on
+healing, hint charges and relics, lasting effects that elite rooms also
+offer. Each middle floor has an encounter room: a rest, a treasure, a
+one-off event offering a trade, or a small puzzle with one safe tile to
+find. A minesweeper solver gives hints and checks every puzzle, and a
+headless simulator plays seeded boards and whole runs; the floors, the
+economy and the encounters are tuned with it. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
