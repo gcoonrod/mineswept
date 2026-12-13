@@ -18,7 +18,7 @@ usage:
   mineswept-sim play   [--agent rules|random|solver|fallible] [--board W,H,M] --seed S [--out FILE] [--no-guess]
   mineswept-sim replay FILE
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
-                       [--skip-buy hint,heal,relic]
+                       [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
@@ -32,7 +32,8 @@ usage:
              without guessing, searched from the game's seed
   --hints    in runs, spends a hint charge instead of each guess while any
              are left, and plays the hint
-  --skip-buy in runs, never buys these shop items (comma-separated)";
+  --skip-buy in runs, never buys these shop items (comma-separated)
+  --buy-first in runs, buys this shop item before any other whenever it can";
 
 /// Why the command failed.
 enum Failure {
@@ -74,7 +75,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         )?),
         "runs" => runs_command(&Flags::parse(
             rest,
-            &["agent", "path", "runs", "seed", "skip-buy"],
+            &["agent", "path", "runs", "seed", "skip-buy", "buy-first"],
             &["hints"],
         )?),
         "replay" => match rest {
@@ -179,6 +180,7 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
     let mut options = RunOptions {
         hints: flags.0.contains_key("hints"),
         skip: Skip::NONE,
+        first: None,
     };
     if let Some(list) = flags.get("skip-buy") {
         for name in list.split(',') {
@@ -186,6 +188,11 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
                 .ok_or_else(|| Failure::Usage(format!("unknown shop item {name:?}")))?;
             options.skip = options.skip.with(item);
         }
+    }
+    if let Some(name) = flags.get("buy-first") {
+        let item = item_from_name(name)
+            .ok_or_else(|| Failure::Usage(format!("unknown shop item {name:?}")))?;
+        options.first = Some(item);
     }
     emit(&run_runs(agent, path, options, runs, seed).to_string())
 }

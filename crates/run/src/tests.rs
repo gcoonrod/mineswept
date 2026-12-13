@@ -942,7 +942,7 @@ mod map {
 
     #[test]
     fn elite_configs() {
-        let expected = [(10, 15), (13, 19), (27, 40), (49, 73), (55, 82), (106, 159)];
+        let expected = [(10, 15), (14, 21), (28, 42), (51, 76), (57, 85), (108, 162)];
         for (floor, (ordinary, elite)) in expected.into_iter().enumerate() {
             let (o, e) = (FLOORS[floor], elite_config(floor));
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");
@@ -1094,11 +1094,23 @@ mod shops {
 
     #[test]
     fn buying_healing() {
+        // Healing restores full health, however hurt.
         let (mut run, _) = at_open_shop();
+        run.health = 1;
         run.gold = 20;
         run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
         assert_eq!((run.view().health(), run.view().gold()), (3, 0));
         assert_eq!(run.view().shop().unwrap().heals, 0);
+    }
+
+    #[test]
+    fn healing_with_heart() {
+        let (mut run, _) = at_open_shop();
+        run.take_relic(Relic::Heart);
+        run.health = 2;
+        run.gold = 20;
+        run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
+        assert_eq!((run.view().health(), run.view().max_health()), (4, 4));
     }
 
     fn refused(run: &mut Run, item: ShopItem, rejection: RunRejection) {

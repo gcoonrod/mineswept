@@ -115,11 +115,11 @@ pub const ELITE_GOLD: u32 = 18;
 /// runs` so that its solver agent wins about half its runs.
 pub const FLOORS: [BoardConfig; 6] = [
     BoardConfig::new(9, 9, 10),
-    BoardConfig::new(9, 9, 13),
-    BoardConfig::new(12, 12, 27),
-    BoardConfig::new(16, 16, 49),
-    BoardConfig::new(16, 16, 55),
-    BoardConfig::new(30, 16, 106),
+    BoardConfig::new(9, 9, 14),
+    BoardConfig::new(12, 12, 28),
+    BoardConfig::new(16, 16, 51),
+    BoardConfig::new(16, 16, 57),
+    BoardConfig::new(30, 16, 108),
 ];
 
 /// Mixed into the run's seed to derive room seeds.
@@ -147,7 +147,7 @@ pub fn room_seed(run_seed: u64, room: MapPos) -> u64 {
 pub enum ShopItem {
     /// One hint charge.
     Hint,
-    /// One health, never above the run's maximum.
+    /// Healing: restores the run to its maximum health.
     Heal,
     /// The shop's relic, if it has one: see [`Stock::relic`].
     Relic,
@@ -518,7 +518,7 @@ impl Run {
                 }];
                 match item {
                     ShopItem::Hint => self.hint_charges += 1,
-                    ShopItem::Heal => self.health += 1,
+                    ShopItem::Heal => self.health = relics::max_health(&self.relics),
                     ShopItem::Relic => {
                         if let Some(relic) = stock.relic {
                             events.push(self.take_relic(relic));
