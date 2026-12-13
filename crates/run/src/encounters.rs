@@ -212,7 +212,8 @@ impl Event {
 }
 
 impl Encounter {
-    /// What this encounter offers, in the order the player sees them.
+    /// What this encounter offers, in the order the player sees them: none
+    /// for a puzzle (see [`crate::puzzles`]).
     #[must_use]
     pub const fn options(self) -> &'static [EncounterOption] {
         match self {
@@ -227,6 +228,8 @@ impl Encounter {
                 gain: Gain::Gold(TREASURE_GOLD),
             }],
             Self::Event(event) => event.options(),
+            // A puzzle asks a question on its board instead.
+            Self::Puzzle => &[],
         }
     }
 
@@ -237,6 +240,7 @@ impl Encounter {
             Self::Rest => "Rest",
             Self::Treasure => "Treasure",
             Self::Event(event) => event.name(),
+            Self::Puzzle => "Puzzle",
         }
     }
 }

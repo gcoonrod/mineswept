@@ -145,6 +145,42 @@ impl Game {
     }
 }
 
+/// A game in a run just entered into a puzzle on floor 2: the first seed
+/// with one next to the start whose first room the solver clears.
+#[cfg(test)]
+pub fn in_puzzle() -> Game {
+    use mineswept_core::{BoardStatus, TileView};
+    use mineswept_run::Encounter;
+    use mineswept_solver::analyse;
+
+    for seed in 0..3_000 {
+        let map = mineswept_run::Map::generate(seed);
+        let Some((column, Encounter::Puzzle)) = map.encounter(1) else {
+            continue;
+        };
+        if column.abs_diff(mineswept_run::START_COLUMN) > 1 {
+            continue;
+        }
+        let mut game = Game::new(None, seed);
+        while let Some(view) = game.board_view()
+            && view.status() != BoardStatus::Won
+        {
+            let analysis = analyse(view);
+            let next = analysis
+                .safe_tiles()
+                .find(|&at| view.tile(at) == Some(TileView::Hidden))
+                .unwrap_or_else(|| analysis.recommend().unwrap().pos);
+            if game.act(Action::Reveal(next)).is_err() {
+                break; // the run is over
+            }
+        }
+        if game.enter(column).is_ok() {
+            return game;
+        }
+    }
+    panic!("no puzzle next to the start in 3,000 seeds");
+}
+
 #[cfg(test)]
 mod tests {
     use mineswept_core::{BoardStatus, GameEvent, Pos, TileView};

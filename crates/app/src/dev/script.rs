@@ -16,13 +16,15 @@
 //! - `take:NAME`: click the relic NAME (any case) in the open offer panel;
 //!   with no such row, the refusal is logged
 //! - `solve`: play the solver's moves until the current board is won or the
-//!   game is over
+//!   game is over; in a puzzle, one proven safe reveal, which answers it
 //! - `dump`: log the tiles as drawn, as a text grid: `#` hidden, `F` flagged,
-//!   `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the
+//!   `.` empty, digits, `*` mine, `X` wrong flag, then in a puzzle its line
+//!   (`puzzle:`): its goal and reward, or its outcome. On the map screen, log the
 //!   map instead, top floor first, two characters a room: `##` fogged, `??`
 //!   fogged and reachable, `o3` / `e1` / `S1` an entered ordinary / elite /
-//!   shop room and its danger number, `r0` / `t1` / `v2` an entered rest /
-//!   treasure / event, `s2` a scouted room and its danger number, `$$` a
+//!   shop room and its danger number, `r0` / `t1` / `v2` / `p1` an entered
+//!   rest / treasure / event / puzzle, `s2` a scouted room and its danger
+//!   number, `$$` a
 //!   known shop (`$?` if reachable) and `$2` one scouted; then the current
 //!   room, the open shop's stock, the open relic offer (`offer:`), the open
 //!   encounter (`encounter:`) with one line per option, its cost and gain,
@@ -49,6 +51,7 @@ use mineswept_solver::{HintKind, analyse, hint};
 
 use crate::anim::{EventQueue, RoomPause};
 use crate::game::Game;
+use crate::hud::puzzle_text;
 use crate::map_view::MapRoom;
 use crate::panel::{PanelChoice, PanelRow, option_look};
 use crate::view::{Shown, Tile, TileIndex};
@@ -247,6 +250,7 @@ fn map_dump(run: RunView<'_>) -> String {
                         RoomKind::Encounter(Encounter::Rest) => 'r',
                         RoomKind::Encounter(Encounter::Treasure) => 't',
                         RoomKind::Encounter(Encounter::Event(_)) => 'v',
+                        RoomKind::Encounter(Encounter::Puzzle) => 'p',
                     };
                     format!("{kind}{danger}")
                 }
@@ -297,6 +301,12 @@ fn map_dump(run: RunView<'_>) -> String {
     lines.join("\n")
 }
 
+/// The open puzzle's line under the board dump: see the module docs.
+fn puzzle_line(run: RunView<'_>) -> Option<String> {
+    run.puzzle()
+        .map(|puzzle| format!("puzzle: {}", puzzle_text(puzzle)))
+}
+
 /// The board's tiles as drawn, as text: see the module docs.
 fn board_dump(tiles: &Query<(&Tile, &Shown)>, labels: &Query<&Text2d>, height: u16) -> String {
     let mut rows = vec![String::new(); usize::from(height)];
@@ -327,12 +337,20 @@ fn solver_moves(game: &Game) -> Vec<Action> {
     if matches!(view.status(), BoardStatus::Won | BoardStatus::Lost) {
         return Vec::new();
     }
+    let puzzle = game.run_view().and_then(|run| run.puzzle());
+    if puzzle.is_some_and(|puzzle| puzzle.answer.is_some()) {
+        return Vec::new();
+    }
     let analysis = analyse(view);
-    let safe: Vec<Action> = analysis
+    let mut safe: Vec<Action> = analysis
         .safe_tiles()
         .filter(|&at| view.tile(at) == Some(TileView::Hidden))
         .map(Action::Reveal)
         .collect();
+    if puzzle.is_some() {
+        // A puzzle takes one reveal: its answer.
+        safe.truncate(1);
+    }
     if !safe.is_empty() {
         return safe;
     }
@@ -489,14 +507,18 @@ fn run_script(
                 info!("map:\n{}", map_dump(run));
             }
         }
-        Op::Dump => info!(
-            "{}",
-            board_dump(
+        Op::Dump => {
+            let mut dump = board_dump(
                 &tiles,
                 &labels,
-                game.board_view().map_or(0, |view| view.height())
-            )
-        ),
+                game.board_view().map_or(0, |view| view.height()),
+            );
+            if let Some(line) = game.run_view().and_then(puzzle_line) {
+                dump.push('\n');
+                dump.push_str(&line);
+            }
+            info!("{dump}");
+        }
         Op::LogState => info!("state: {:?}", state.get()),
         Op::LogHud => {
             for text in &ui_texts {
@@ -611,10 +633,11 @@ mod tests {
         // A run whose first room is solved, then an encounter room entered.
         for seed in 0..100 {
             let map = mineswept_run::Map::generate(seed);
-            let Some((column, _)) = map.encounter(1) else {
+            let Some((column, kind)) = map.encounter(1) else {
                 continue;
             };
-            if column.abs_diff(2) > 1 {
+            // A puzzle has a board: see `solve_answers_a_puzzle`.
+            if column.abs_diff(2) > 1 || kind == Encounter::Puzzle {
                 continue;
             }
             let mut game = Game::new(None, seed);
@@ -635,6 +658,57 @@ mod tests {
             return;
         }
         panic!("no encounter next to the start in 100 seeds");
+    }
+
+    #[test]
+    fn solve_answers_a_puzzle() {
+        let mut game = crate::game::in_puzzle();
+        let moves = solver_moves(&game);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        let events = game.act(moves[0]).unwrap();
+        assert!(events.contains(&mineswept_run::RunEvent::PuzzleAnswered {
+            pos: match moves[0] {
+                Action::Reveal(pos) => pos,
+                other => panic!("{other:?}"),
+            },
+            solved: true
+        }));
+        assert_eq!(solver_moves(&game), Vec::new());
+        let run = game.run_view().unwrap();
+        let line = puzzle_line(run).unwrap();
+        assert!(line.starts_with("puzzle: Puzzle solved: "), "{line}");
+    }
+
+    #[test]
+    fn dump_in_a_puzzle() {
+        let mut game = crate::game::in_puzzle();
+        let run = game.run_view().unwrap();
+        let line = puzzle_line(run).unwrap();
+        assert!(
+            line.starts_with("puzzle: Puzzle: reveal a safe tile for "),
+            "{line}"
+        );
+        // A chord is refused, and the puzzle stays open.
+        let number = run
+            .board()
+            .unwrap()
+            .tiles()
+            .find(|(_, tile)| matches!(tile, TileView::Revealed(n) if *n > 0))
+            .unwrap()
+            .0;
+        assert_eq!(
+            game.act(Action::Chord(number)),
+            Err("PuzzleChord".to_owned())
+        );
+        assert_eq!(game.run_view().unwrap().puzzle().unwrap().answer, None);
+        // Once answered, the map marks the room as a puzzle.
+        game.act(solver_moves(&game)[0]).unwrap();
+        let run = game.run_view().unwrap();
+        let dump = map_dump(run);
+        let row = dump.lines().nth(4).unwrap();
+        let column = run.position().column;
+        assert_eq!(row.as_bytes()[column * 3], b'p', "{dump}");
+        assert!(!dump.contains("encounter:"), "{dump}");
     }
 
     #[test]

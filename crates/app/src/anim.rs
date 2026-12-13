@@ -462,6 +462,36 @@ mod tests {
         assert_eq!(flow(&entered, true, true), Flow::EnterRoom);
     }
 
+    /// A puzzle is played like a room's board: entering it shows its
+    /// board, its events change nothing, and its answer's clearing pauses,
+    /// then shows the map.
+    #[test]
+    fn puzzles_play_like_boards() {
+        let room = mineswept_run::MapPos::new(1, 2);
+        let entered = RunEvent::RoomEntered {
+            room,
+            kind: mineswept_run::RoomKind::Encounter(mineswept_run::Encounter::Puzzle),
+            danger: 0,
+            board: Some((mineswept_core::BoardConfig::new(6, 6, 8), 9)),
+        };
+        assert_eq!(flow(&entered, true, true), Flow::EnterRoom);
+        let pos = mineswept_core::Pos::new(1, 1);
+        for event in [
+            RunEvent::PuzzleOpened {
+                reward: mineswept_run::Gain::Gold(40),
+                relic: None,
+            },
+            RunEvent::Board(GameEvent::MineHit { pos }),
+            RunEvent::PuzzleAnswered { pos, solved: false },
+        ] {
+            assert_eq!(flow(&event, true, true), Flow::Stay, "{event:?}");
+        }
+        assert_eq!(
+            flow(&RunEvent::RoomCleared { room }, true, true),
+            Flow::PauseThenMap
+        );
+    }
+
     /// A room without a board is entered and cleared on the map: no board
     /// to show and no pause, and its encounter's events change nothing.
     #[test]
