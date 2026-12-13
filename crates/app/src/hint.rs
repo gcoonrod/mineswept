@@ -223,6 +223,19 @@ mod tests {
         assert!(!hints.out_of_charges);
     }
 
+    /// In a puzzle the run refuses hints, which would give the answer
+    /// away: nothing is shown and no charge is spent.
+    #[test]
+    fn no_hint_in_a_puzzle() {
+        let mut game = crate::game::in_puzzle();
+        let before = charges(&game);
+        let mut hints = Hints::default();
+        press_hint(&mut game, &mut hints);
+        assert_eq!(hints.shown, None);
+        assert!(!hints.out_of_charges);
+        assert_eq!((charges(&game), hints.used), (before, 0));
+    }
+
     #[test]
     fn hint_key_on_a_single_board_is_free() {
         let mut game = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 0);

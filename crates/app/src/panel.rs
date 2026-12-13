@@ -132,7 +132,8 @@ pub fn panel_subtitle(run: RunView<'_>) -> Option<&'static str> {
     }
     match run.encounter()? {
         Encounter::Event(event) => Some(event.description()),
-        Encounter::Rest | Encounter::Treasure => None,
+        // A puzzle opens no encounter: its question is on its board.
+        Encounter::Rest | Encounter::Treasure | Encounter::Puzzle => None,
     }
 }
 

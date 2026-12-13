@@ -29,7 +29,10 @@
 //! rest, a treasure, or a one-off choice event ([`Event`]) whose options
 //! trade health, gold or hint charges for something else. It is cleared as
 //! soon as it is entered; the player may choose an option
-//! ([`RunAction::Choose`]) before moving on.
+//! ([`RunAction::Choose`]) before moving on. Or it is a puzzle
+//! ([`puzzles`]): a small board, almost solved, whose answer is one reveal
+//! ([`RunAction::Board`]). A safe tile pays the puzzle's reward, a mine
+//! costs nothing, and the player moves on once it is answered.
 //!
 //! Relics ([`Relic`]) are lasting effects. Winning an elite's board offers
 //! a pick of up to three ([`RunAction::TakeRelic`]), and half of all shops
@@ -67,12 +70,14 @@
 #![forbid(unsafe_code)]
 
 use mineswept_core::{
-    Action, Board, BoardConfig, BoardStatus, BoardView, GameEvent, GameRng, MineHits, Rejection,
+    Action, Board, BoardConfig, BoardStatus, BoardView, GameEvent, GameRng, MineHits, Pos,
+    Rejection,
 };
 
 mod chances;
 pub mod encounters;
 mod map;
+pub mod puzzles;
 pub mod relics;
 #[cfg(test)]
 mod tests;
@@ -80,6 +85,8 @@ mod tests;
 pub use chances::elite_chances;
 pub use encounters::{Cost, Encounter, EncounterOption, Event, Gain};
 pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_shop, room_config};
+use puzzles::Puzzle;
+pub use puzzles::{PuzzleAnswer, PuzzleView};
 pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
 
 /// Health at the start of a run.
@@ -224,7 +231,8 @@ impl Stock {
 /// Something the player does in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunAction {
-    /// An action on the current room's board.
+    /// An action on the current room's board, or on the open puzzle's
+    /// board, where a reveal is the answer: see [`puzzles`].
     Board(Action),
     /// Leave a cleared room for the room in this column on the next floor,
     /// which must touch it: the same column or one to either side.
@@ -253,7 +261,11 @@ pub enum RunAction {
 /// board gives [`RunEvent::RoomEntered`], [`RunEvent::RoomCleared`], then
 /// [`RunEvent::EncounterOpened`], or [`RunEvent::RunWon`] on the last
 /// floor; choosing an option gives [`RunEvent::EncounterChosen`] and its
-/// effect. On a board's first reveal,
+/// effect. Entering a puzzle gives [`RunEvent::RoomEntered`], with the
+/// puzzle's board, then [`RunEvent::PuzzleOpened`]; its answer gives the
+/// board's events (a mine hit costs nothing), [`RunEvent::PuzzleAnswered`],
+/// the reward's gain if solved, then [`RunEvent::RoomCleared`], or also
+/// [`RunEvent::RunWon`] on the last floor. On a board's first reveal,
 /// Lantern and Detector act after the reveal's events and before the win:
 /// each [`RunEvent::RelicUsed`] is followed by its board events. Charm's
 /// [`RunEvent::RelicUsed`] replaces [`RunEvent::HealthLost`]. Losing takes precedence: a board won by the same action that takes the
@@ -368,6 +380,20 @@ pub enum RunEvent {
         /// Gold now held.
         total: u32,
     },
+    /// A puzzle room was entered, and its puzzle is open.
+    PuzzleOpened {
+        /// What solving it gains.
+        reward: Gain,
+        /// The relic a relic reward names.
+        relic: Option<Relic>,
+    },
+    /// The open puzzle was answered; if solved, its reward's gain follows.
+    PuzzleAnswered {
+        /// The tile revealed.
+        pos: Pos,
+        /// Whether it was safe.
+        solved: bool,
+    },
     /// A room on the last floor was cleared.
     RunWon,
     /// Health reached 0.
@@ -413,6 +439,12 @@ pub enum RunRejection {
     TooHurt,
     /// An option would gain a relic, and none is left to gain.
     NoRelicLeft,
+    /// A chord was asked for on a puzzle's board.
+    PuzzleChord,
+    /// A board action was asked for on a puzzle already answered.
+    PuzzleAnswered,
+    /// A hint was asked for in a puzzle, which it would answer.
+    NoHintsInPuzzles,
 }
 
 /// Where a run is.
@@ -451,6 +483,9 @@ pub struct Run {
     encounter: Option<Encounter>,
     /// The relic the open encounter names for its relic gain, if any.
     encounter_relic: Option<Relic>,
+    /// The open puzzle: set when a puzzle room is entered, until the player
+    /// moves on.
+    puzzle: Option<Puzzle>,
     /// Whether Charm can still absorb a mine on this board.
     charm_ready: bool,
     status: RunStatus,
@@ -475,6 +510,7 @@ impl Run {
             offer: None,
             encounter: None,
             encounter_relic: None,
+            puzzle: None,
             charm_ready: true,
             status: RunStatus::InProgress,
         }
@@ -513,8 +549,12 @@ impl Run {
                     .ok_or(RunRejection::Unreachable)?;
                 Ok(self.enter(room))
             }
+            RunAction::Board(action) if self.puzzle.is_some() => self.play_puzzle(action),
             RunAction::Board(action) => self.play_board(action),
             RunAction::Hint => {
+                if self.puzzle.is_some() {
+                    return Err(RunRejection::NoHintsInPuzzles);
+                }
                 let board = self.board.as_ref().ok_or(RunRejection::NoBoard)?;
                 if board.status() == BoardStatus::Won {
                     return Err(RunRejection::NothingToHint);
@@ -593,45 +633,82 @@ impl Run {
                 });
             }
         }
-        match option.gain {
+        events.extend(self.gain(option.gain, relic));
+        Ok(events)
+    }
+
+    /// Applies `gain`, with `relic` the relic a relic gain names, and
+    /// returns its event: none for a relic gain with no relic named.
+    fn gain(&mut self, gain: Gain, relic: Option<Relic>) -> Option<RunEvent> {
+        match gain {
             Gain::Heal(heal) => {
                 self.health = self
                     .health
                     .saturating_add(heal)
                     .min(relics::max_health(&self.relics));
-                events.push(RunEvent::Healed {
+                Some(RunEvent::Healed {
                     health: self.health,
-                });
+                })
             }
             Gain::Gold(gold) => {
                 self.gold += gold;
-                events.push(RunEvent::GoldGained {
+                Some(RunEvent::GoldGained {
                     amount: gold,
                     total: self.gold,
-                });
+                })
             }
             Gain::HintCharges(amount) => {
                 self.hint_charges = self.hint_charges.saturating_add(amount);
-                events.push(RunEvent::HintChargesChanged {
+                Some(RunEvent::HintChargesChanged {
                     charges: self.hint_charges,
-                });
+                })
             }
-            Gain::Relic => {
-                // can_choose checked that a relic is named.
-                if let Some(relic) = relic {
-                    events.push(self.take_relic(relic));
-                }
-            }
+            Gain::Relic => relic.map(|relic| self.take_relic(relic)),
+        }
+    }
+
+    /// Plays an action on the open puzzle's board: a flag toggle, or a
+    /// reveal that answers it. See [`RunAction::Board`].
+    fn play_puzzle(&mut self, action: Action) -> Result<Vec<RunEvent>, RunRejection> {
+        let room = self.position();
+        let Some(puzzle) = self.puzzle.as_mut() else {
+            return Err(RunRejection::NoBoard);
+        };
+        if puzzle.answered() {
+            return Err(RunRejection::PuzzleAnswered);
+        }
+        if matches!(action, Action::Chord(_)) {
+            return Err(RunRejection::PuzzleChord);
+        }
+        let board_events = puzzle.play(action).map_err(RunRejection::Board)?;
+        let view = puzzle.view();
+        // A puzzle's mine costs nothing: its events are not charged.
+        let mut events: Vec<RunEvent> = board_events.into_iter().map(RunEvent::Board).collect();
+        let Some(answer) = view.answer else {
+            return Ok(events);
+        };
+        events.push(RunEvent::PuzzleAnswered {
+            pos: answer.pos,
+            solved: answer.solved,
+        });
+        if answer.solved {
+            events.extend(self.gain(view.reward, view.relic));
+        }
+        events.push(RunEvent::RoomCleared { room });
+        if room.floor + 1 == FLOOR_COUNT {
+            self.status = RunStatus::Won;
+            events.push(RunEvent::RunWon);
         }
         Ok(events)
     }
 
     /// Whether the current room is cleared: its board is won, or it has
-    /// none.
+    /// none and any puzzle in it is answered.
     fn cleared(&self) -> bool {
-        self.board
-            .as_ref()
-            .is_none_or(|board| board.status() == BoardStatus::Won)
+        match &self.board {
+            Some(board) => board.status() == BoardStatus::Won,
+            None => self.puzzle.as_ref().is_none_or(Puzzle::answered),
+        }
     }
 
     /// Moves into `room`, closing whatever the last room had open. A room
@@ -645,14 +722,26 @@ impl Run {
         self.offer = None;
         self.encounter = None;
         self.encounter_relic = None;
+        self.puzzle = (kind == RoomKind::Encounter(Encounter::Puzzle))
+            .then(|| Puzzle::generate(self.seed, room, &self.relics));
         self.charm_ready = true;
+        let board = self
+            .board
+            .as_ref()
+            .or(self.puzzle.as_ref().map(Puzzle::board));
         let mut events = vec![RunEvent::RoomEntered {
             room,
             kind,
             danger: self.map.danger(room),
-            board: self.board.as_ref().map(|b| (b.config(), b.seed())),
+            board: board.map(|b| (b.config(), b.seed())),
         }];
-        if let RoomKind::Encounter(encounter) = kind {
+        if let Some(puzzle) = &self.puzzle {
+            let view = puzzle.view();
+            events.push(RunEvent::PuzzleOpened {
+                reward: view.reward,
+                relic: view.relic,
+            });
+        } else if let RoomKind::Encounter(encounter) = kind {
             events.push(RunEvent::RoomCleared { room });
             if room.floor + 1 == FLOOR_COUNT {
                 self.status = RunStatus::Won;
@@ -950,11 +1039,22 @@ impl<'a> RunView<'a> {
         self.run.status
     }
 
-    /// The current room's board, as the player sees it: `None` in a room
-    /// without a board.
+    /// The current room's board, as the player sees it, or the open
+    /// puzzle's: `None` in a room without either.
     #[must_use]
     pub fn board(&self) -> Option<BoardView<'a>> {
-        self.run.board.as_ref().map(Board::view)
+        self.run
+            .board
+            .as_ref()
+            .or(self.run.puzzle.as_ref().map(Puzzle::board))
+            .map(Board::view)
+    }
+
+    /// The open puzzle: `Some` from entering a puzzle room until the player
+    /// moves on. Its board is [`RunView::board`].
+    #[must_use]
+    pub fn puzzle(&self) -> Option<PuzzleView> {
+        self.run.puzzle.as_ref().map(Puzzle::view)
     }
 
     /// The open encounter: `Some` from entering an encounter room until an

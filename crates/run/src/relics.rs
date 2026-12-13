@@ -111,6 +111,7 @@ pub(crate) enum Draw {
     Lantern,
     Detector,
     Event,
+    Puzzle,
 }
 
 impl Draw {
@@ -121,6 +122,7 @@ impl Draw {
             Self::Lantern => 0x4C41_4E54_4552_4E21,
             Self::Detector => 0x4445_5445_4354_4F52,
             Self::Event => 0x4556_454E_545F_5245,
+            Self::Puzzle => 0x5055_5A5A_4C45_5F52,
         }
     }
 }

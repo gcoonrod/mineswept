@@ -55,7 +55,8 @@ pub enum RoomKind {
     Elite,
     /// The floor's ordinary board, and a shop once it is won.
     Shop,
-    /// No board: an encounter, whose options open as soon as it is entered.
+    /// An encounter: no room board. Its options open as soon as it is
+    /// entered, or, for a puzzle, its puzzle opens.
     Encounter(Encounter),
 }
 
@@ -76,27 +77,29 @@ pub enum Encounter {
     Treasure,
     /// A one-off choice event: a trade.
     Event(Event),
+    /// A puzzle: a small board, almost solved, asking which tile is safe.
+    Puzzle,
 }
 
-/// How many kinds of encounter there are: rest, treasure and event, the
-/// width of [`ENCOUNTER_WEIGHTS`].
-pub const ENCOUNTER_KINDS: usize = 3;
+/// How many kinds of encounter there are: rest, treasure, event and
+/// puzzle, the width of [`ENCOUNTER_WEIGHTS`].
+pub const ENCOUNTER_KINDS: usize = 4;
 
 /// The chance, in percent, that a floor has an encounter room, by floor
 /// index. A tuning table: the map draws the same whatever it holds, so
 /// changing it moves nothing else.
 pub const ENCOUNTER_CHANCE: [u64; FLOOR_COUNT] = [0, 100, 100, 100, 100, 0];
 
-/// The weight of each encounter kind (rest, treasure, event), by floor
+/// The weight of each encounter kind (rest, treasure, event, puzzle), by floor
 /// index. A tuning table, like [`ENCOUNTER_CHANCE`]; a floor whose
 /// weights are all 0 has no encounter.
 pub const ENCOUNTER_WEIGHTS: [[u64; ENCOUNTER_KINDS]; FLOOR_COUNT] = [
-    [0, 0, 0],
-    [1, 1, 2],
-    [1, 1, 2],
-    [1, 1, 2],
-    [1, 1, 2],
-    [0, 0, 0],
+    [0, 0, 0, 0],
+    [1, 1, 2, 1],
+    [1, 1, 2, 1],
+    [1, 1, 2, 1],
+    [1, 1, 2, 1],
+    [0, 0, 0, 0],
 ];
 
 /// The encounter tables the map is drawn with: the defaults, or others in
@@ -232,7 +235,8 @@ impl Map {
             let kind = match kind {
                 0 => Encounter::Rest,
                 1 => Encounter::Treasure,
-                _ => Encounter::Event(events[floor]),
+                2 => Encounter::Event(events[floor]),
+                _ => Encounter::Puzzle,
             };
             *encounter = Some((column, kind));
         }
