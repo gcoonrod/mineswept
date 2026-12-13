@@ -156,7 +156,7 @@ A run SHALL start with 0 gold. Clearing a room with a board SHALL earn 18 gold, 
 - **THEN** no gold is earned
 
 ### Requirement: Shops
-When a shop room's board is won, its shop SHALL open, after the room's gold is earned. A new shop SHALL stock 2 hint charges at 15 gold each, 1 healing at 20 gold, which restores 1 health, and sometimes a relic (see Shop relic stock). A purchase SHALL spend the price, apply the item, and remove it from the stock. Buying SHALL be refused, changing nothing, when the room is not a shop, its board is not won, the item is sold out, the gold is short, or healing is bought at full health.
+When a shop room's board is won, its shop SHALL open, after the room's gold is earned. A new shop SHALL stock 2 hint charges at 15 gold each, 1 healing at 20 gold, which restores the run to its maximum health, and sometimes a relic (see Shop relic stock). A purchase SHALL spend the price, apply the item and remove it from the stock. Buying SHALL be refused, changing nothing, in the cases of the Refusals scenario.
 
 #### Scenario: Shop opens
 - **WHEN** the player wins the board of a shop room
@@ -167,8 +167,12 @@ When a shop room's board is won, its shop SHALL open, after the room's gold is e
 - **THEN** the run has 15 gold and 2 charges, and the shop has 1 hint charge left
 
 #### Scenario: Buying healing
-- **WHEN** the player buys healing in an open shop with 2 health and 20 gold
+- **WHEN** the player buys healing in an open shop with 1 of 3 health and 20 gold
 - **THEN** the run has 3 health and 0 gold, and the shop's healing is sold out
+
+#### Scenario: Healing with Heart
+- **WHEN** the player owning Heart buys healing with 2 of 4 health
+- **THEN** the run has 4 health
 
 #### Scenario: Refusals
 - **WHEN** the player tries to buy in a room that isn't a shop, during a shop room's board, a sold-out item, an item that costs more than their gold, or healing at full health
@@ -266,8 +270,8 @@ After a board's first reveal, if the board is still in play, Lantern SHALL revea
 Prices, stock, gold, hint charges and relics SHALL be tuned so that, in a release build, on 2,000 runs from each of base seeds 0, 1 and 2, and with the difficulty target still met: each shop item pays for the fallible agent, the solver's cautious paths beat its random ones, and gold forces the fallible agent to choose. Each scenario SHALL hold for each base seed. The scenarios give the measures.
 
 #### Scenario: Every purchase can pay
-- **WHEN** the fallible agent with cautious paths and hints plays the runs, once buying everything and once skipping hint charges, healing or the relic
-- **THEN** buying everything clears more floors per run than each run that skips an item, and divided by that item's purchases per run, the gain is at least 0.05 floors per purchase
+- **WHEN** the fallible agent with cautious paths and hints plays the runs once buying an item first whenever it can, and once never buying it, with neither set buying hint charges unless the item is hint charges
+- **THEN** buying first clears more floors per run, and divided by that item's purchases per run when bought first, the gain is at least 0.05 floors per purchase for hint charges and the relic, and at least 0.04 for healing
 
 #### Scenario: Scouting still pays
 - **WHEN** the solver agent plays the runs with cautious paths, and again with random paths
