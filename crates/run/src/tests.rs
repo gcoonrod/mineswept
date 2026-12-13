@@ -1732,6 +1732,7 @@ mod relic_effects {
 
 mod encounter_map {
     use super::*;
+    use crate::encounters::{ENCOUNTER_WEIGHTS, EVENT_COUNT};
     use crate::map::{ENCOUNTER_CHANCE, ENCOUNTER_KINDS, EncounterTables};
 
     fn encounters_on(map: &Map, floor: usize) -> Vec<(usize, Encounter)> {
@@ -1791,22 +1792,52 @@ mod encounter_map {
     }
 
     #[test]
-    fn both_kinds_about_half() {
-        let mut rests = 0;
-        let mut total = 0;
-        for seed in 0..2_000 {
+    fn kinds_by_weight() {
+        // Weights 1, 1 and 2: a quarter rests, a quarter treasures, half
+        // events.
+        let (mut rests, mut treasures, mut events) = (0_u32, 0_u32, 0_u32);
+        for seed in 0..4_000 {
             let map = Map::generate(seed);
             for floor in 1..FLOOR_COUNT - 1 {
-                let (_, kind) = map.encounter(floor).unwrap();
-                rests += u32::from(kind == Encounter::Rest);
-                total += 1;
+                match map.encounter(floor).unwrap().1 {
+                    Encounter::Rest => rests += 1,
+                    Encounter::Treasure => treasures += 1,
+                    Encounter::Event(_) => events += 1,
+                }
             }
         }
+        let total = rests + treasures + events;
+        let near = |count: u32, expected: u32| count.abs_diff(expected) * 100 < expected * 5;
+        assert!(near(rests, total / 4), "{rests} rests of {total}");
         assert!(
-            rests.abs_diff(total / 2) * 100 < total / 2 * 5,
-            "{rests} rests of {total}"
+            near(treasures, total / 4),
+            "{treasures} treasures of {total}"
         );
-        assert_eq!(Encounter::ALL.len(), ENCOUNTER_KINDS);
+        assert!(near(events, total / 2), "{events} events of {total}");
+        assert_eq!(ENCOUNTER_WEIGHTS[1].len(), ENCOUNTER_KINDS);
+    }
+
+    #[test]
+    fn events_never_repeat() {
+        let mut counts = [0_u32; EVENT_COUNT];
+        for seed in 0..4_000 {
+            let map = Map::generate(seed);
+            let mut seen = Vec::new();
+            for floor in 0..FLOOR_COUNT {
+                if let Some((_, Encounter::Event(event))) = map.encounter(floor) {
+                    assert!(!seen.contains(&event), "seed {seed}: {event:?} twice");
+                    seen.push(event);
+                    let index = Event::ALL.iter().position(|&e| e == event).unwrap();
+                    counts[index] += 1;
+                }
+            }
+        }
+        // Every event appears, about equally often.
+        let total: u32 = counts.iter().sum();
+        let expected = total / u32::try_from(EVENT_COUNT).unwrap();
+        for &count in &counts {
+            assert!(count.abs_diff(expected) * 100 < expected * 10, "{counts:?}");
+        }
     }
 
     #[test]
@@ -1859,13 +1890,14 @@ mod encounter_map {
         }
     }
 
-    /// For seed 0, each floor's encounter room.
+    /// For seed 0, each floor's encounter room. The columns are those
+    /// recorded before events were added; only the kinds moved.
     const PINNED_ENCOUNTERS: [Option<(usize, Encounter)>; FLOOR_COUNT] = [
         None,
-        Some((0, Encounter::Treasure)),
-        Some((1, Encounter::Treasure)),
-        Some((4, Encounter::Rest)),
-        Some((1, Encounter::Treasure)),
+        Some((0, Encounter::Event(Event::Sapper))),
+        Some((1, Encounter::Event(Event::Shrine))),
+        Some((4, Encounter::Treasure)),
+        Some((1, Encounter::Event(Event::Tinker))),
         None,
     ];
 
@@ -1884,7 +1916,7 @@ mod encounter_map {
                 let mut tables = EncounterTables::DEFAULT;
                 tables.chance[floor] = 0;
                 let mut weighted = EncounterTables::DEFAULT;
-                weighted.weights[floor] = [5, 1];
+                weighted.weights[floor] = [5, 1, 0];
                 for (changed, tables) in [(true, tables), (false, weighted)] {
                     let map = Map::generate_with(seed, tables);
                     for f in 0..FLOOR_COUNT {
@@ -1922,7 +1954,7 @@ mod encounter_rooms {
     /// A run whose first room is cleared, with 3 health and no gold, and the
     /// seed of a map with an encounter of `kind` reachable from it.
     fn before(kind: Encounter) -> (Run, usize) {
-        for seed in 0..100 {
+        for seed in 0..3_000 {
             let map = Map::generate(seed);
             let Some((column, found)) = map.encounter(1) else {
                 continue;
@@ -1935,7 +1967,7 @@ mod encounter_rooms {
             run.gold = 0;
             return (run, column);
         }
-        panic!("no {kind:?} next to the start in 100 seeds");
+        panic!("no {kind:?} next to the start in 3,000 seeds");
     }
 
     /// A run just entered into an encounter of `kind` on floor 2.
@@ -1961,7 +1993,8 @@ mod encounter_rooms {
                 },
                 RunEvent::RoomCleared { room },
                 RunEvent::EncounterOpened {
-                    encounter: Encounter::Rest
+                    encounter: Encounter::Rest,
+                    relic: None,
                 },
             ]
         );
@@ -1995,7 +2028,7 @@ mod encounter_rooms {
                 [
                     RunEvent::EncounterChosen {
                         index: 0,
-                        option: EncounterOption::Rest { heal: REST_HEAL }
+                        option: Encounter::Rest.options()[0]
                     },
                     RunEvent::Healed { health: healed },
                 ]
@@ -2088,7 +2121,11 @@ mod encounter_rooms {
         assert_eq!(view.encounter(), Some(Encounter::Rest));
         assert_eq!(
             Encounter::Rest.options(),
-            [EncounterOption::Rest { heal: REST_HEAL }]
+            [EncounterOption {
+                label: "Rest",
+                cost: Cost::None,
+                gain: Gain::Heal(REST_HEAL)
+            }]
         );
         assert_eq!(view.can_choose(0), Err(RunRejection::FullHealth));
     }
@@ -2127,13 +2164,196 @@ mod encounter_rooms {
         assert!(met > 0);
     }
 
+    const SAPPER: Encounter = Encounter::Event(Event::Sapper);
+    const PROSPECTOR: Encounter = Encounter::Event(Event::Prospector);
+    const HERBALIST: Encounter = Encounter::Event(Event::Herbalist);
+    const SHRINE: Encounter = Encounter::Event(Event::Shrine);
+
+    #[test]
+    fn paying_gold() {
+        let mut run = at(SAPPER);
+        run.gold = 30;
+        run.hint_charges = 2;
+        let events = run.apply(RunAction::Choose(0)).unwrap();
+        assert_eq!(
+            events,
+            [
+                RunEvent::EncounterChosen {
+                    index: 0,
+                    option: SAPPER.options()[0]
+                },
+                RunEvent::GoldSpent {
+                    amount: 20,
+                    total: 10
+                },
+                RunEvent::HintChargesChanged { charges: 4 },
+            ]
+        );
+        assert_eq!((run.view().gold(), run.view().hint_charges()), (10, 4));
+    }
+
+    #[test]
+    fn paying_health() {
+        let mut run = at(PROSPECTOR);
+        run.gold = 10;
+        let events = run.apply(RunAction::Choose(0)).unwrap();
+        assert_eq!(
+            events[1..],
+            [
+                RunEvent::HealthLost { health: 2 },
+                RunEvent::GoldGained {
+                    amount: 45,
+                    total: 55
+                },
+            ]
+        );
+        assert_eq!((run.view().health(), run.view().gold()), (2, 55));
+    }
+
+    #[test]
+    fn not_the_last_health() {
+        let mut run = at(PROSPECTOR);
+        run.health = 1;
+        let before = run.clone();
+        assert_eq!(run.apply(RunAction::Choose(0)), Err(RunRejection::TooHurt));
+        assert_eq!(run, before);
+        assert_eq!(run.view().encounter(), Some(PROSPECTOR));
+    }
+
+    #[test]
+    fn cost_refusals() {
+        let mut run = at(SAPPER);
+        run.gold = 10;
+        run.hint_charges = 0;
+        let before = run.clone();
+        assert_eq!(
+            run.apply(RunAction::Choose(0)),
+            Err(RunRejection::NotEnoughGold)
+        );
+        assert_eq!(
+            run.apply(RunAction::Choose(1)),
+            Err(RunRejection::NoHintCharges)
+        );
+        assert_eq!(run, before);
+    }
+
+    #[test]
+    fn sapper_options() {
+        let labels: Vec<_> = SAPPER
+            .options()
+            .iter()
+            .map(|o| (o.label, o.cost, o.gain))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("Buy lessons", Cost::Gold(20), Gain::HintCharges(2)),
+                ("Sell notes", Cost::HintCharge, Gain::Gold(20)),
+            ]
+        );
+        assert_eq!(SAPPER.name(), "Sapper");
+    }
+
+    #[test]
+    fn herbalist_at_full_health() {
+        let mut run = at(HERBALIST);
+        run.gold = 50;
+        run.hint_charges = 2;
+        for index in 0..2 {
+            assert_eq!(run.view().can_choose(index), Err(RunRejection::FullHealth));
+        }
+    }
+
+    #[test]
+    fn walking_away() {
+        let mut run = at(PROSPECTOR);
+        let next = run
+            .view()
+            .map()
+            .reachable()
+            .find(|&room| run.map.kind(room).has_board())
+            .unwrap();
+        run.apply(RunAction::Enter(next.column)).unwrap();
+        assert_eq!((run.view().health(), run.view().gold()), (3, 0));
+    }
+
+    #[test]
+    fn shrine_relic() {
+        let (mut run, column) = before(SHRINE);
+        let events = run.apply(RunAction::Enter(column)).unwrap();
+        let relic = run.view().encounter_relic().unwrap();
+        assert_eq!(
+            events.last(),
+            Some(&RunEvent::EncounterOpened {
+                encounter: SHRINE,
+                relic: Some(relic)
+            })
+        );
+        let events = run.apply(RunAction::Choose(0)).unwrap();
+        assert_eq!(
+            events[1..],
+            [
+                RunEvent::HealthLost { health: 2 },
+                RunEvent::RelicTaken { relic }
+            ]
+        );
+        assert!(run.view().relics().contains(&relic));
+        assert_eq!(run.view().encounter_relic(), None);
+    }
+
+    #[test]
+    fn shrine_heart() {
+        // The cost is paid first, then Heart raises both healths.
+        let mut run = at(SHRINE);
+        run.encounter_relic = Some(Relic::Heart);
+        run.apply(RunAction::Choose(0)).unwrap();
+        assert_eq!((run.view().health(), run.view().max_health()), (3, 4));
+    }
+
+    #[test]
+    fn same_seed_same_relic() {
+        let (run, column) = before(SHRINE);
+        let named: Vec<_> = (0..2)
+            .map(|_| {
+                let mut run = run.clone();
+                run.apply(RunAction::Enter(column)).unwrap();
+                run.view().encounter_relic()
+            })
+            .collect();
+        assert_eq!(named[0], named[1]);
+        assert_eq!(
+            named[0],
+            relics::event_relic(run.seed, MapPos::new(1, column), &run.relics)
+        );
+    }
+
+    #[test]
+    fn every_relic_owned() {
+        let (mut run, column) = before(SHRINE);
+        run.relics = Relic::ALL.to_vec();
+        run.health = 3;
+        run.apply(RunAction::Enter(column)).unwrap();
+        assert_eq!(run.view().encounter_relic(), None);
+        assert_eq!(
+            run.apply(RunAction::Choose(0)),
+            Err(RunRejection::NoRelicLeft)
+        );
+    }
+
+    #[test]
+    fn no_relic_for_other_kinds() {
+        for kind in [Encounter::Rest, Encounter::Treasure, SAPPER, PROSPECTOR] {
+            assert_eq!(at(kind).view().encounter_relic(), None, "{kind:?}");
+        }
+    }
+
     #[test]
     fn an_encounter_on_the_last_floor_wins() {
         // Not with the default tables: a tuned map with one there.
         let mut tables = crate::map::EncounterTables::DEFAULT;
         let last = FLOOR_COUNT - 1;
         tables.chance[last] = 100;
-        tables.weights[last] = [1, 1];
+        tables.weights[last] = [1, 1, 0];
         let mut run = Run::new(5);
         run.map = Map::generate_with(5, tables);
         let (column, kind) = run.map.encounter(last).unwrap();

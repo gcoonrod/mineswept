@@ -12,6 +12,7 @@
 use mineswept_core::{BoardConfig, GameRng};
 
 use crate::FLOORS;
+use crate::encounters::{EVENT_COUNT, Event};
 
 /// Rooms on each floor of the map.
 pub const MAP_WIDTH: usize = 5;
@@ -73,27 +74,30 @@ pub enum Encounter {
     Rest,
     /// A chest: gives gold.
     Treasure,
+    /// A one-off choice event: a trade.
+    Event(Event),
 }
 
-/// How many kinds of encounter there are: the width of
-/// [`ENCOUNTER_WEIGHTS`].
-pub const ENCOUNTER_KINDS: usize = 2;
-
-impl Encounter {
-    /// Every kind, in the order of [`ENCOUNTER_WEIGHTS`]' columns.
-    pub const ALL: [Self; ENCOUNTER_KINDS] = [Self::Rest, Self::Treasure];
-}
+/// How many kinds of encounter there are: rest, treasure and event, the
+/// width of [`ENCOUNTER_WEIGHTS`].
+pub const ENCOUNTER_KINDS: usize = 3;
 
 /// The chance, in percent, that a floor has an encounter room, by floor
 /// index. A tuning table: the map draws the same whatever it holds, so
 /// changing it moves nothing else.
 pub const ENCOUNTER_CHANCE: [u64; FLOOR_COUNT] = [0, 100, 100, 100, 100, 0];
 
-/// The weight of each encounter kind, in the order of [`Encounter::ALL`], by
-/// floor index. A tuning table, like [`ENCOUNTER_CHANCE`]; a floor whose
+/// The weight of each encounter kind (rest, treasure, event), by floor
+/// index. A tuning table, like [`ENCOUNTER_CHANCE`]; a floor whose
 /// weights are all 0 has no encounter.
-pub const ENCOUNTER_WEIGHTS: [[u64; ENCOUNTER_KINDS]; FLOOR_COUNT] =
-    [[0, 0], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0]];
+pub const ENCOUNTER_WEIGHTS: [[u64; ENCOUNTER_KINDS]; FLOOR_COUNT] = [
+    [0, 0, 0],
+    [1, 1, 2],
+    [1, 1, 2],
+    [1, 1, 2],
+    [1, 1, 2],
+    [0, 0, 0],
+];
 
 /// The encounter tables the map is drawn with: the defaults, or others in
 /// tests.
@@ -192,7 +196,8 @@ impl Map {
         // roll against the floor's chance, an index among the columns with
         // neither an elite nor the shop, left to right, and a kind by weight.
         let mut encounters = [None; FLOOR_COUNT];
-        for (floor, encounter) in encounters.iter_mut().enumerate() {
+        let mut kinds: [Option<(usize, usize)>; FLOOR_COUNT] = [None; FLOOR_COUNT];
+        for floor in 0..FLOOR_COUNT {
             let roll = rng.below(100);
             let free: Vec<usize> = (0..MAP_WIDTH)
                 .filter(|&c| !elites[floor][c] && shops[floor] != Some(c))
@@ -205,17 +210,31 @@ impl Map {
             if roll >= tables.chance[floor] || total == 0 {
                 continue;
             }
-            let kind = Encounter::ALL
-                .into_iter()
-                .zip(weights)
-                .find(|&(_, weight)| {
+            let kind = weights
+                .iter()
+                .position(|&weight| {
                     let here = pick < weight;
                     pick = pick.saturating_sub(weight);
                     here
                 })
-                .map(|(kind, _)| kind)
                 .expect("the pick is below the total weight");
-            *encounter = Some((free[index], kind));
+            kinds[floor] = Some((free[index], kind));
+        }
+        // Then one shuffle of the events, whatever the tables hold, giving
+        // each floor its own slot: no event repeats, and tuning one floor
+        // never changes another floor's event.
+        let mut events = Event::ALL;
+        rng.partial_shuffle(&mut events, EVENT_COUNT);
+        for (floor, encounter) in encounters.iter_mut().enumerate() {
+            let Some((column, kind)) = kinds[floor] else {
+                continue;
+            };
+            let kind = match kind {
+                0 => Encounter::Rest,
+                1 => Encounter::Treasure,
+                _ => Encounter::Event(events[floor]),
+            };
+            *encounter = Some((column, kind));
         }
         Self {
             elites,

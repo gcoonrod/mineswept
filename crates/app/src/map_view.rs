@@ -34,6 +34,8 @@ pub const SHOP: Color = Color::srgb(0.24, 0.58, 0.5);
 pub const REST: Color = Color::srgb(0.45, 0.36, 0.7);
 /// Treasures are amber.
 pub const TREASURE: Color = Color::srgb(0.7, 0.5, 0.16);
+/// Events are brick red.
+pub const EVENT: Color = Color::srgb(0.6, 0.3, 0.22);
 /// The mark on a known shop not yet entered.
 pub const SHOP_MARK: Color = Color::srgb(0.48, 0.88, 0.74);
 /// The danger number of a scouted room: muted, on the fogged colour.
@@ -83,6 +85,7 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
                 RoomKind::Shop => (SHOP, label, Color::WHITE),
                 RoomKind::Encounter(Encounter::Rest) => (REST, label, Color::WHITE),
                 RoomKind::Encounter(Encounter::Treasure) => (TREASURE, label, Color::WHITE),
+                RoomKind::Encounter(Encounter::Event(_)) => (EVENT, label, Color::WHITE),
             }
         }
     };
@@ -327,13 +330,15 @@ mod tests {
             )
         };
         let (rest, treasure) = (look(Encounter::Rest), look(Encounter::Treasure));
+        let event = look(Encounter::Event(mineswept_run::Event::Sapper));
         assert_eq!((rest.color, rest.label.as_str()), (REST, "1"));
         assert_eq!((treasure.color, treasure.label.as_str()), (TREASURE, "1"));
+        assert_eq!((event.color, event.label.as_str()), (EVENT, "1"));
         let others = [ORDINARY, ELITE, SHOP, FOGGED, REACHABLE, CURRENT_FRAME];
-        for color in [REST, TREASURE] {
+        for color in [REST, TREASURE, EVENT] {
             assert!(!others.contains(&color), "{color:?}");
         }
-        assert_ne!(REST, TREASURE);
+        assert!(REST != TREASURE && REST != EVENT && TREASURE != EVENT);
     }
 
     #[test]

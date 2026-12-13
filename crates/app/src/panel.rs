@@ -6,13 +6,15 @@
 //! would refuse are drawn as unavailable; clicking one changes nothing, and
 //! the refusal is logged. An offer, titled "Pick a relic", shows one row
 //! per relic offered; clicking one takes it. An encounter, titled with its
-//! kind, shows one row per option; clicking one chooses it.
+//! kind or its event's name, shows one row per option with its cost and
+//! gain; clicking one chooses it. An event's panel also has a line under
+//! the title saying who or what it is.
 //!
 //! Panel entities live only while [`AppState::Map`] is active, and are
 //! rebuilt whenever the game changes, so the rows always match the run.
 
 use bevy::prelude::*;
-use mineswept_run::{Encounter, EncounterOption, OFFER_SIZE, Relic, RunView, ShopItem};
+use mineswept_run::{Cost, Encounter, EncounterOption, Gain, OFFER_SIZE, Relic, RunView, ShopItem};
 
 use crate::AppState;
 use crate::game::Game;
@@ -30,6 +32,10 @@ const AVAILABLE_TEXT: Color = Color::WHITE;
 const UNAVAILABLE_TEXT: Color = Color::srgb(0.55, 0.57, 0.62);
 const TITLE: Color = SHOP_MARK;
 const DETAIL_TEXT: Color = Color::srgb(0.8, 0.9, 0.87);
+/// How far above the first row an event's title sits, above its line.
+const SUBTITLE_Y: f32 = ROW_SIZE.y * 0.85;
+/// How far above the first row the title sits when it has a line under it.
+const SUBTITLED_TITLE_Y: f32 = ROW_SIZE.y * 1.6;
 /// The most rows a panel has: a shop's three items, or a full offer.
 const MAX_ROWS: usize = if ShopItem::ALL.len() > OFFER_SIZE {
     ShopItem::ALL.len()
@@ -81,19 +87,52 @@ pub const fn item_name(item: ShopItem) -> &'static str {
     }
 }
 
-/// The panel's title for an encounter.
-pub const fn encounter_title(encounter: Encounter) -> &'static str {
-    match encounter {
-        Encounter::Rest => "Rest",
-        Encounter::Treasure => "Treasure",
+/// What paying `cost` reads as in a row, if it costs anything.
+fn cost_text(cost: Cost) -> Option<String> {
+    match cost {
+        Cost::None => None,
+        Cost::Gold(gold) => Some(format!("Pay {gold} gold")),
+        Cost::Health(health) => Some(format!("Lose {health} health")),
+        Cost::HintCharge => Some("Give 1 hint charge".into()),
     }
 }
 
-/// An encounter option's label, and the line under it saying what it does.
-pub fn option_look(option: EncounterOption) -> (String, String) {
-    match option {
-        EncounterOption::Rest { heal } => ("Rest".into(), format!("Heal {heal} health")),
-        EncounterOption::Treasure { gold } => ("Open".into(), format!("Gain {gold} gold")),
+/// An encounter option's label, and the line under it saying what it
+/// costs and gives. A relic gain names `relic`, the relic the encounter
+/// would give, in the label, and its effect in the line.
+pub fn option_look(option: EncounterOption, relic: Option<Relic>) -> (String, String) {
+    let (label, gain) = match option.gain {
+        Gain::Gold(gold) => (option.label.to_owned(), format!("Gain {gold} gold")),
+        Gain::Heal(heal) => (option.label.to_owned(), format!("Heal {heal} health")),
+        Gain::HintCharges(1) => (option.label.to_owned(), "Gain 1 hint charge".to_owned()),
+        Gain::HintCharges(hints) => (
+            option.label.to_owned(),
+            format!("Gain {hints} hint charges"),
+        ),
+        Gain::Relic => match relic {
+            Some(relic) => (
+                format!("{}: {}", option.label, relic.name()),
+                relic.effect().to_owned(),
+            ),
+            None => (option.label.to_owned(), "No relic left".to_owned()),
+        },
+    };
+    let detail = match cost_text(option.cost) {
+        Some(cost) => format!("{cost} · {gain}"),
+        None => gain,
+    };
+    (label, detail)
+}
+
+/// The line under the panel's title: an open event's description, unless
+/// an offer is open.
+pub fn panel_subtitle(run: RunView<'_>) -> Option<&'static str> {
+    if run.offer().is_some() {
+        return None;
+    }
+    match run.encounter()? {
+        Encounter::Event(event) => Some(event.description()),
+        Encounter::Rest | Encounter::Treasure => None,
     }
 }
 
@@ -120,7 +159,7 @@ pub fn panel(run: RunView<'_>) -> Option<(&'static str, Vec<(PanelChoice, RowLoo
             .iter()
             .enumerate()
             .map(|(index, &option)| {
-                let (label, detail) = option_look(option);
+                let (label, detail) = option_look(option, run.encounter_relic());
                 let look = RowLook {
                     label,
                     detail: Some(detail),
@@ -129,7 +168,7 @@ pub fn panel(run: RunView<'_>) -> Option<(&'static str, Vec<(PanelChoice, RowLoo
                 (PanelChoice::Choose(index), look)
             })
             .collect();
-        return Some((encounter_title(encounter), rows));
+        return Some((encounter.name(), rows));
     }
     let stock = run.shop()?;
     let rows = ShopItem::ALL
@@ -161,9 +200,10 @@ pub fn row_translation(index: usize) -> Vec2 {
     Vec2::new(left + ROW_SIZE.x / 2.0, y)
 }
 
-/// The world rectangle covering the panel and its title, at its fullest.
+/// The world rectangle covering the panel, its title and an event's line,
+/// at its fullest.
 pub fn panel_area() -> Rect {
-    let top = row_translation(0) + Vec2::new(0.0, ROW_SIZE.y);
+    let top = row_translation(0) + Vec2::new(0.0, SUBTITLED_TITLE_Y);
     let bottom = row_translation(MAX_ROWS - 1);
     Rect::from_center_size(top, ROW_SIZE).union(Rect::from_center_size(bottom, ROW_SIZE))
 }
@@ -187,8 +227,18 @@ fn rebuild_panel(
     for entity in &drawn {
         commands.entity(entity).despawn();
     }
-    let Some((title, rows)) = game.run_view().and_then(panel) else {
+    let Some(view) = game.run_view() else {
         return;
+    };
+    let Some((title, rows)) = panel(view) else {
+        return;
+    };
+    // An event's line sits under the title, which moves up to make room.
+    let subtitle = panel_subtitle(view);
+    let title_y = if subtitle.is_some() {
+        SUBTITLED_TITLE_Y
+    } else {
+        ROW_SIZE.y
     };
     commands.spawn((
         Panel,
@@ -196,9 +246,24 @@ fn rebuild_panel(
         Text2d::new(title),
         TextFont::from_font_size(FontSize::Px(30.0)),
         TextColor(TITLE),
-        Transform::from_translation((row_translation(0) + Vec2::new(0.0, ROW_SIZE.y)).extend(0.0)),
+        Transform::from_translation((row_translation(0) + Vec2::new(0.0, title_y)).extend(0.0)),
         Pickable::IGNORE,
     ));
+    if let Some(subtitle) = subtitle {
+        commands.spawn((
+            Panel,
+            DespawnOnExit(AppState::Map),
+            Text2d::new(subtitle),
+            TextFont::from_font_size(FontSize::Px(15.0)),
+            TextColor(DETAIL_TEXT),
+            bevy::text::TextBounds::new_horizontal(ROW_SIZE.x),
+            TextLayout::justify(Justify::Center),
+            Transform::from_translation(
+                (row_translation(0) + Vec2::new(0.0, SUBTITLE_Y)).extend(0.0),
+            ),
+            Pickable::IGNORE,
+        ));
+    }
     for (index, (choice, look)) in rows.into_iter().enumerate() {
         let (color, text_color, detail_color) = if look.available {
             (AVAILABLE, AVAILABLE_TEXT, DETAIL_TEXT)
@@ -439,7 +504,7 @@ mod tests {
     /// A run just entered into an encounter of `kind` on floor 2, hurt or
     /// at full health.
     fn at_encounter(kind: mineswept_run::Encounter, hurt: bool) -> Run {
-        for seed in 0..2_000 {
+        for seed in 0..5_000 {
             let map = mineswept_run::Map::generate(seed);
             let Some((column, found)) = map.encounter(1) else {
                 continue;
@@ -456,7 +521,7 @@ mod tests {
             run.apply(RunAction::Enter(column)).unwrap();
             return run;
         }
-        panic!("no {kind:?} with hurt {hurt} in 2,000 seeds");
+        panic!("no {kind:?} with hurt {hurt} in 5,000 seeds");
     }
 
     #[test]
@@ -494,6 +559,65 @@ mod tests {
                 }
             )]
         );
+    }
+
+    #[test]
+    fn event_panel() {
+        // After one room: 18 gold, too little for lessons, and 2 charges.
+        let run = at_encounter(Encounter::Event(mineswept_run::Event::Sapper), false);
+        assert!(run.view().gold() < 20 && run.view().hint_charges() == 2);
+        let (title, rows) = panel(run.view()).unwrap();
+        assert_eq!(title, "Sapper");
+        assert_eq!(
+            panel_subtitle(run.view()),
+            Some(mineswept_run::Event::Sapper.description())
+        );
+        assert_eq!(
+            rows,
+            [
+                (
+                    PanelChoice::Choose(0),
+                    RowLook {
+                        label: "Buy lessons".into(),
+                        detail: Some("Pay 20 gold · Gain 2 hint charges".into()),
+                        available: false,
+                    }
+                ),
+                (
+                    PanelChoice::Choose(1),
+                    RowLook {
+                        label: "Sell notes".into(),
+                        detail: Some("Give 1 hint charge · Gain 20 gold".into()),
+                        available: true,
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn relic_named() {
+        let run = at_encounter(Encounter::Event(mineswept_run::Event::Shrine), false);
+        let relic = run.view().encounter_relic().unwrap();
+        let (_, rows) = panel(run.view()).unwrap();
+        assert_eq!(
+            rows,
+            [(
+                PanelChoice::Choose(0),
+                RowLook {
+                    label: format!("Offer blood: {}", relic.name()),
+                    detail: Some(format!("Lose 1 health · {}", relic.effect())),
+                    available: true,
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn no_subtitle_for_rest_or_shop() {
+        let run = at_encounter(Encounter::Rest, true);
+        assert_eq!(panel_subtitle(run.view()), None);
+        assert_eq!(panel_subtitle(Run::new(0).view()), None);
     }
 
     #[test]

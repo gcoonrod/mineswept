@@ -21,10 +21,12 @@
 //!   `.` empty, digits, `*` mine, `X` wrong flag. On the map screen, log the
 //!   map instead, top floor first, two characters a room: `##` fogged, `??`
 //!   fogged and reachable, `o3` / `e1` / `S1` an entered ordinary / elite /
-//!   shop room and its danger number, `s2` a scouted room and its danger
-//!   number, `$$` a known shop (`$?` if reachable) and `$2` one scouted;
-//!   then the current room, the open shop's stock, the open relic offer
-//!   (`offer:`) and the relics owned (`relics:`)
+//!   shop room and its danger number, `r0` / `t1` / `v2` an entered rest /
+//!   treasure / event, `s2` a scouted room and its danger number, `$$` a
+//!   known shop (`$?` if reachable) and `$2` one scouted; then the current
+//!   room, the open shop's stock, the open relic offer (`offer:`), the open
+//!   encounter (`encounter:`) with one line per option, its cost and gain,
+//!   and whether it can be chosen, and the relics owned (`relics:`)
 //! - `hud`: log the HUD and banner text
 //! - `state`: log whether a board is played (`Playing`), the map is shown
 //!   (`Map`), or the game is over (`GameOver`)
@@ -48,7 +50,7 @@ use mineswept_solver::{HintKind, analyse, hint};
 use crate::anim::{EventQueue, RoomPause};
 use crate::game::Game;
 use crate::map_view::MapRoom;
-use crate::panel::{PanelChoice, PanelRow};
+use crate::panel::{PanelChoice, PanelRow, option_look};
 use crate::view::{Shown, Tile, TileIndex};
 use crate::{AppState, ChooseRoom, PlayerAction};
 
@@ -244,6 +246,7 @@ fn map_dump(run: RunView<'_>) -> String {
                         RoomKind::Shop => 'S',
                         RoomKind::Encounter(Encounter::Rest) => 'r',
                         RoomKind::Encounter(Encounter::Treasure) => 't',
+                        RoomKind::Encounter(Encounter::Event(_)) => 'v',
                     };
                     format!("{kind}{danger}")
                 }
@@ -278,7 +281,15 @@ fn map_dump(run: RunView<'_>) -> String {
         lines.push(format!("offer: {}", names(offer)));
     }
     if let Some(encounter) = run.encounter() {
-        lines.push(format!("encounter: {encounter:?}"));
+        lines.push(format!("encounter: {}", encounter.name()));
+        for (index, &option) in encounter.options().iter().enumerate() {
+            let (label, detail) = option_look(option, run.encounter_relic());
+            let can = match run.can_choose(index) {
+                Ok(_) => "ok".to_owned(),
+                Err(rejection) => format!("refused: {rejection:?}"),
+            };
+            lines.push(format!("  {}. {label}: {detail} ({can})", index + 1));
+        }
     }
     if !run.relics().is_empty() {
         lines.push(format!("relics: {}", names(run.relics())));
@@ -624,6 +635,51 @@ mod tests {
             return;
         }
         panic!("no encounter next to the start in 100 seeds");
+    }
+
+    #[test]
+    fn map_dump_in_an_event() {
+        // The first seed with an event on floor 2 next to the start.
+        for seed in 0..2_000 {
+            let map = mineswept_run::Map::generate(seed);
+            let Some((column, Encounter::Event(event))) = map.encounter(1) else {
+                continue;
+            };
+            if column.abs_diff(2) > 1 {
+                continue;
+            }
+            let mut game = Game::new(None, seed);
+            for _ in 0..500 {
+                let moves = solver_moves(&game);
+                if moves.is_empty() {
+                    break;
+                }
+                for action in moves {
+                    let _ = game.act(action);
+                }
+            }
+            if game.enter(column).is_err() {
+                continue;
+            }
+            let run = game.run_view().unwrap();
+            let dump = map_dump(run);
+            let row = dump.lines().nth(4).unwrap();
+            assert_eq!(row.as_bytes()[column * 3], b'v', "{dump}");
+            assert!(
+                dump.contains(&format!("\nencounter: {}\n  1. ", event.name())),
+                "{dump}"
+            );
+            for (index, &option) in event.options().iter().enumerate() {
+                let (label, detail) = option_look(option, run.encounter_relic());
+                let can = run.can_choose(index).map_or("refused", |_| "ok");
+                assert!(
+                    dump.contains(&format!("  {}. {label}: {detail} ({can}", index + 1)),
+                    "{dump}"
+                );
+            }
+            return;
+        }
+        panic!("no event next to the start in 2,000 seeds");
     }
 
     #[test]
