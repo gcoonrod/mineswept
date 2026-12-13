@@ -1,16 +1,18 @@
-//! The panel beside the map: the open shop, or an elite's relic offer.
+//! The panel beside the map: the open shop, an elite's relic offer, or an
+//! encounter's options.
 //!
 //! A shop shows one row per item, with its price and the stock left, and a
 //! relic row when it stocks one. Clicking a row buys the item. Rows the run
 //! would refuse are drawn as unavailable; clicking one changes nothing, and
 //! the refusal is logged. An offer, titled "Pick a relic", shows one row
-//! per relic offered; clicking one takes it.
+//! per relic offered; clicking one takes it. An encounter, titled with its
+//! kind, shows one row per option; clicking one chooses it.
 //!
 //! Panel entities live only while [`AppState::Map`] is active, and are
 //! rebuilt whenever the game changes, so the rows always match the run.
 
 use bevy::prelude::*;
-use mineswept_run::{OFFER_SIZE, Relic, RunView, ShopItem};
+use mineswept_run::{Encounter, EncounterOption, OFFER_SIZE, Relic, RunView, ShopItem};
 
 use crate::AppState;
 use crate::game::Game;
@@ -42,6 +44,8 @@ pub enum PanelChoice {
     Buy(ShopItem),
     /// Take an offered relic.
     Take(Relic),
+    /// Choose the open encounter's option at this index.
+    Choose(usize),
 }
 
 /// The player clicked a panel row.
@@ -77,8 +81,24 @@ pub const fn item_name(item: ShopItem) -> &'static str {
     }
 }
 
+/// The panel's title for an encounter.
+pub const fn encounter_title(encounter: Encounter) -> &'static str {
+    match encounter {
+        Encounter::Rest => "Rest",
+        Encounter::Treasure => "Treasure",
+    }
+}
+
+/// An encounter option's label, and the line under it saying what it does.
+pub fn option_look(option: EncounterOption) -> (String, String) {
+    match option {
+        EncounterOption::Rest { heal } => ("Rest".into(), format!("Heal {heal} health")),
+        EncounterOption::Treasure { gold } => ("Open".into(), format!("Gain {gold} gold")),
+    }
+}
+
 /// The panel's title and rows for `run`: the open offer, else the open
-/// shop, else nothing.
+/// encounter, else the open shop, else nothing.
 pub fn panel(run: RunView<'_>) -> Option<(&'static str, Vec<(PanelChoice, RowLook)>)> {
     if let Some(offer) = run.offer() {
         let rows = offer
@@ -93,6 +113,23 @@ pub fn panel(run: RunView<'_>) -> Option<(&'static str, Vec<(PanelChoice, RowLoo
             })
             .collect();
         return Some(("Pick a relic", rows));
+    }
+    if let Some(encounter) = run.encounter() {
+        let rows = encounter
+            .options()
+            .iter()
+            .enumerate()
+            .map(|(index, &option)| {
+                let (label, detail) = option_look(option);
+                let look = RowLook {
+                    label,
+                    detail: Some(detail),
+                    available: run.can_choose(index).is_ok(),
+                };
+                (PanelChoice::Choose(index), look)
+            })
+            .collect();
+        return Some((encounter_title(encounter), rows));
     }
     let stock = run.shop()?;
     let rows = ShopItem::ALL
@@ -238,8 +275,9 @@ mod tests {
 
     /// Plays the solver on the current board until it is won.
     fn clear(run: &mut Run) {
-        while run.view().board().status() != BoardStatus::Won {
-            let view = run.view().board();
+        while let Some(view) = run.view().board()
+            && view.status() != BoardStatus::Won
+        {
             let analysis = analyse(view);
             let next = analysis
                 .safe_tiles()
@@ -396,6 +434,66 @@ mod tests {
             })
             .collect();
         assert_eq!(rows, expected);
+    }
+
+    /// A run just entered into an encounter of `kind` on floor 2, hurt or
+    /// at full health.
+    fn at_encounter(kind: mineswept_run::Encounter, hurt: bool) -> Run {
+        for seed in 0..2_000 {
+            let map = mineswept_run::Map::generate(seed);
+            let Some((column, found)) = map.encounter(1) else {
+                continue;
+            };
+            if found != kind || column.abs_diff(2) > 1 {
+                continue;
+            }
+            let mut run = Run::new(seed);
+            clear(&mut run);
+            let health = run.view().health();
+            if health == 0 || (health < run.view().max_health()) != hurt {
+                continue;
+            }
+            run.apply(RunAction::Enter(column)).unwrap();
+            return run;
+        }
+        panic!("no {kind:?} with hurt {hurt} in 2,000 seeds");
+    }
+
+    #[test]
+    fn rest_panel() {
+        let rest = |available| {
+            (
+                PanelChoice::Choose(0),
+                RowLook {
+                    label: "Rest".into(),
+                    detail: Some("Heal 2 health".into()),
+                    available,
+                },
+            )
+        };
+        let hurt = at_encounter(mineswept_run::Encounter::Rest, true);
+        assert_eq!(panel(hurt.view()), Some(("Rest", vec![rest(true)])));
+        // At full health the row is greyed: resting would be refused.
+        let full = at_encounter(mineswept_run::Encounter::Rest, false);
+        assert_eq!(panel(full.view()), Some(("Rest", vec![rest(false)])));
+    }
+
+    #[test]
+    fn treasure_panel() {
+        let run = at_encounter(mineswept_run::Encounter::Treasure, false);
+        let (title, rows) = panel(run.view()).unwrap();
+        assert_eq!(title, "Treasure");
+        assert_eq!(
+            rows,
+            [(
+                PanelChoice::Choose(0),
+                RowLook {
+                    label: "Open".into(),
+                    detail: Some("Gain 30 gold".into()),
+                    available: true,
+                }
+            )]
+        );
     }
 
     #[test]

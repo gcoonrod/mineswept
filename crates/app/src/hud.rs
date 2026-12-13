@@ -127,12 +127,14 @@ fn update_counters(
     state: Res<State<AppState>>,
     mut counters: Single<&mut Text, With<Counters>>,
 ) {
-    let view = game.board_view();
+    let (mines, flags) = game
+        .board_view()
+        .map_or((0, 0), |view| (view.mine_count(), view.flags_placed()));
     counters.0 = hud_text(
         game.run_view().map(RunLine::of),
         *state.get(),
-        view.mine_count(),
-        view.flags_placed(),
+        mines,
+        flags,
         hints.used,
         game.seed(),
     );

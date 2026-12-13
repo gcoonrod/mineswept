@@ -80,7 +80,7 @@ pub fn hint_on_key(
 
 /// What pressing H does: see [`hint_on_key`].
 fn press_hint(game: &mut Game, hints: &mut Hints) {
-    let Some(next) = hint(game.board_view()) else {
+    let Some(next) = game.board_view().and_then(hint) else {
         return;
     };
     if hints.shown == Some(next) {
@@ -228,7 +228,8 @@ mod tests {
         let mut game = Game::new(Some(mineswept_core::BoardConfig::new(9, 9, 10)), 0);
         let mut hints = Hints::default();
         let mut presses = 0;
-        while presses < 4 && game.board_view().status() == mineswept_core::BoardStatus::InProgress
+        while presses < 4
+            && game.board_view().unwrap().status() == mineswept_core::BoardStatus::InProgress
             || presses == 0
         {
             press_hint(&mut game, &mut hints);

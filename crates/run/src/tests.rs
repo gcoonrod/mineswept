@@ -15,7 +15,7 @@ fn reveal(at: Pos) -> RunAction {
 }
 
 fn centre(run: &Run) -> Pos {
-    let board = run.view().board();
+    let board = run.view().board().unwrap();
     pos(board.width() / 2, board.height() / 2)
 }
 
@@ -31,6 +31,7 @@ fn is_mine(run: &Run, at: Pos) -> bool {
 fn hidden(run: &Run) -> Vec<Pos> {
     run.view()
         .board()
+        .unwrap()
         .tiles()
         .filter(|&(_, tile)| tile == TileView::Hidden)
         .map(|(at, _)| at)
@@ -62,17 +63,17 @@ fn random_reachable(run: &Run, rng: &mut GameRng) -> RunAction {
 /// The next move the solver would play: every proven-safe tile first, then
 /// its recommended guess. The room must not be won yet.
 fn next_actions(run: &Run) -> Vec<RunAction> {
-    let analysis = analyse(run.view().board());
+    let analysis = analyse(run.view().board().unwrap());
     let safe: Vec<RunAction> = analysis
         .safe_tiles()
-        .filter(|&at| run.view().board().tile(at) == Some(TileView::Hidden))
+        .filter(|&at| run.view().board().unwrap().tile(at) == Some(TileView::Hidden))
         .map(reveal)
         .collect();
     if safe.is_empty() {
         // The solver counts flags as covered, so it may pick a flagged tile
         // (Detector's): unflag it first.
         let next = analysis.recommend().unwrap().pos;
-        if run.view().board().tile(next) == Some(TileView::Flagged) {
+        if run.view().board().unwrap().tile(next) == Some(TileView::Flagged) {
             vec![RunAction::Board(Action::ToggleFlag(next))]
         } else {
             vec![reveal(next)]
@@ -86,16 +87,14 @@ fn next_actions(run: &Run) -> Vec<RunAction> {
 /// ends. Returns the actions played and their events.
 fn clear_room(run: &mut Run) -> (Vec<RunAction>, Vec<RunEvent>) {
     let (mut actions, mut events) = (Vec::new(), Vec::new());
-    while run.view().status() == RunStatus::InProgress
-        && run.view().board().status() != BoardStatus::Won
-    {
+    while run.view().status() == RunStatus::InProgress && !run.cleared() {
         for action in next_actions(run) {
             if run.view().status() != RunStatus::InProgress {
                 break;
             }
             // A flood fill may already have revealed a later proven tile.
             if let RunAction::Board(Action::Reveal(at)) = action
-                && run.view().board().tile(at) != Some(TileView::Hidden)
+                && run.view().board().unwrap().tile(at) != Some(TileView::Hidden)
             {
                 continue;
             }
@@ -114,10 +113,10 @@ fn new_run() {
     assert_eq!((view.floor(), view.floor_count()), (0, 6));
     assert_eq!(view.position(), MapPos::new(0, 2));
     assert_eq!(view.health(), STARTING_HEALTH);
-    assert_eq!(view.board().status(), BoardStatus::NotStarted);
-    assert_eq!(view.board().mines_hit(), 0);
-    assert_eq!(run.board.mine_hits(), MineHits::Survive);
-    assert_eq!(run.board.config(), FLOORS[0]);
+    assert_eq!(view.board().unwrap().status(), BoardStatus::NotStarted);
+    assert_eq!(view.board().unwrap().mines_hit(), 0);
+    assert_eq!(run.board.as_ref().unwrap().mine_hits(), MineHits::Survive);
+    assert_eq!(run.board.as_ref().unwrap().config(), FLOORS[0]);
 }
 
 #[test]
@@ -149,7 +148,7 @@ fn room_seeds_are_pinned() {
         room_seed(1, MapPos::new(1, 2)),
         room_seed(1, MapPos::new(2, 1))
     );
-    assert_eq!(Run::new(5).board.seed(), room_seed(5, start()));
+    assert_eq!(Run::new(5).board.unwrap().seed(), room_seed(5, start()));
 }
 
 const PINNED_ROOM_SEEDS: [u64; 3] = [
@@ -179,6 +178,9 @@ fn same_boards_however_played() {
         let entered_a = a.apply(RunAction::Enter(3)).unwrap();
         let entered_b = b.apply(RunAction::Enter(3)).unwrap();
         assert_eq!(entered_a, entered_b, "seed {seed}");
+        if a.board.is_none() {
+            continue; // an encounter room: nothing to compare
+        }
         let first = centre(&a);
         a.apply(reveal(first)).unwrap();
         b.apply(reveal(first)).unwrap();
@@ -189,7 +191,7 @@ fn same_boards_however_played() {
 #[test]
 fn reveals_report_board_events() {
     let mut run = Run::new(3);
-    let mut board = room_board(3, &Map::generate(3), start());
+    let mut board = room_board(3, start(), RoomKind::Ordinary).unwrap();
     let expected: Vec<RunEvent> = board
         .apply(Action::Reveal(pos(4, 4)))
         .unwrap()
@@ -225,7 +227,10 @@ fn a_mine_costs_health() {
     );
     assert_eq!(run.view().health(), 2);
     assert_eq!(run.view().status(), RunStatus::InProgress);
-    assert_eq!(run.view().board().tile(mine), Some(TileView::Detonated));
+    assert_eq!(
+        run.view().board().unwrap().tile(mine),
+        Some(TileView::Detonated)
+    );
 }
 
 #[test]
@@ -247,7 +252,7 @@ fn chord_into_two_mines() -> (Run, Pos) {
     for seed in 0..500 {
         let mut run = Run::new(seed);
         run.apply(reveal(centre(&run))).unwrap();
-        let view = run.view().board();
+        let view = run.view().board().unwrap();
         for (at, tile) in view.tiles() {
             let TileView::Revealed(number) = tile else {
                 continue;
@@ -322,22 +327,27 @@ fn next_room() {
         events[events.len() - 2],
         RunEvent::RoomCleared { room: start() }
     );
-    let entered = run.apply(RunAction::Enter(3)).unwrap();
-    let room = MapPos::new(1, 3);
     let map = Map::generate(21);
+    // A room with a board: see `entering_an_encounter_room` for the others.
+    let room = Map::reachable(start())
+        .find(|&room| map.kind(room).has_board())
+        .unwrap();
+    let entered = run.apply(RunAction::Enter(room.column)).unwrap();
     assert_eq!(
         entered,
         [RunEvent::RoomEntered {
             room,
             kind: map.kind(room),
             danger: map.danger(room),
-            config: room_config(1, map.kind(room)),
-            seed: room_seed(21, room)
+            board: room_config(1, map.kind(room)).map(|config| (config, room_seed(21, room))),
         }]
     );
     assert_eq!(run.view().floor(), 1);
     assert_eq!(run.view().position(), room);
-    assert_eq!(run.view().board().status(), BoardStatus::NotStarted);
+    assert_eq!(
+        run.view().board().unwrap().status(),
+        BoardStatus::NotStarted
+    );
 }
 
 /// A run with its current room cleared, on the first floor.
@@ -368,7 +378,7 @@ fn unreachable_rooms_are_refused() {
 /// Moves `run` to `room` on the last floor, as if the path there was played.
 fn jump_to(run: &mut Run, room: MapPos) {
     run.path.push(room);
-    run.board = room_board(run.seed, &run.map, room);
+    run.board = room_board(run.seed, room, run.map.kind(room));
 }
 
 #[test]
@@ -400,6 +410,7 @@ fn room_gold(run: &Run, room: MapPos) -> u32 {
     match run.map.kind(room) {
         RoomKind::Ordinary | RoomKind::Shop => ROOM_GOLD,
         RoomKind::Elite => ELITE_GOLD,
+        RoomKind::Encounter(_) => 0,
     }
 }
 
@@ -501,10 +512,11 @@ fn view() {
     run.apply(reveal(mine)).unwrap();
     let view = run.view();
     assert_eq!((view.floor(), view.health()), (0, 2));
-    assert_eq!(view.board().mines_hit(), 1);
+    assert_eq!(view.board().unwrap().mines_hit(), 1);
     // Hidden tiles stay hidden: no other mine is readable.
     let detonated = view
         .board()
+        .unwrap()
         .tiles()
         .filter(|&(_, t)| t == TileView::Detonated)
         .count();
@@ -524,15 +536,20 @@ fn assert_replays(run: &Run, actions: &[RunAction], events: &[RunEvent]) {
 /// exactly. (150 runs: the solver is slow in unoptimised test builds.)
 #[test]
 fn solver_runs_replay() {
-    let (mut won, mut deepest) = (0, 0);
+    let (mut won, mut deepest, mut chosen) = (0, 0, 0);
     for seed in 0..150 {
         let mut run = Run::new(seed);
         let mut rng = GameRng::new(seed ^ 0x9A7B);
         let (mut actions, mut events) = (Vec::new(), Vec::new());
         while run.view().status() == RunStatus::InProgress {
-            if run.view().hint_charges() > 0 {
+            if run.view().hint_charges() > 0 && !run.cleared() {
                 actions.push(RunAction::Hint);
                 events.extend(run.apply(RunAction::Hint).unwrap());
+            }
+            if run.view().can_choose(0).is_ok() {
+                chosen += 1;
+                actions.push(RunAction::Choose(0));
+                events.extend(run.apply(RunAction::Choose(0)).unwrap());
             }
             let (a, e) = clear_room(&mut run);
             actions.extend(a);
@@ -548,8 +565,8 @@ fn solver_runs_replay() {
         deepest = deepest.max(run.view().floor());
     }
     assert!(
-        won > 0 && deepest == FLOOR_COUNT - 1,
-        "won {won}, deepest {deepest}"
+        won > 0 && deepest == FLOOR_COUNT - 1 && chosen > 0,
+        "won {won}, deepest {deepest}, encounter options chosen {chosen}"
     );
 }
 
@@ -563,10 +580,10 @@ fn random_runs_replay() {
         let mut rng = GameRng::new(seed ^ 0x7A11);
         let (mut actions, mut events) = (Vec::new(), Vec::new());
         while run.view().status() == RunStatus::InProgress {
-            let action = if run.view().board().status() == BoardStatus::Won {
+            let action = if run.cleared() {
                 random_reachable(&run, &mut rng)
             } else {
-                let board = run.view().board();
+                let board = run.view().board().unwrap();
                 let at = pos(
                     u16::try_from(rng.below(u64::from(board.width()))).unwrap(),
                     u16::try_from(rng.below(u64::from(board.height()))).unwrap(),
@@ -600,8 +617,13 @@ fn replay_reports_the_refused_action() {
 #[test]
 fn same_room_by_two_paths() {
     // Column 2 of the third floor, by way of columns 1 and 3 of the second.
+    let mut compared = 0;
     for seed in 0..10 {
         let target = MapPos::new(2, 2);
+        if !Map::generate(seed).kind(target).has_board() {
+            continue;
+        }
+        compared += 1;
         let mut boards = Vec::new();
         for via in [1, 3] {
             let mut run = cleared_first_room(seed);
@@ -610,7 +632,7 @@ fn same_room_by_two_paths() {
             let entered = run.apply(RunAction::Enter(2)).unwrap();
             let RunEvent::RoomEntered {
                 room,
-                seed: board_seed,
+                board: Some((_, board_seed)),
                 ..
             } = entered[0]
             else {
@@ -623,6 +645,7 @@ fn same_room_by_two_paths() {
         }
         assert_eq!(boards[0], boards[1], "seed {seed}");
     }
+    assert!(compared > 0);
 }
 
 #[test]
@@ -636,11 +659,16 @@ fn elite_rooms_get_elite_boards() {
             continue;
         };
         let entered = run.apply(RunAction::Enter(elite.column)).unwrap();
-        let RunEvent::RoomEntered { kind, config, .. } = entered[0] else {
+        let RunEvent::RoomEntered {
+            kind,
+            board: Some((config, _)),
+            ..
+        } = entered[0]
+        else {
             panic!("{entered:?}");
         };
         assert_eq!((kind, config), (RoomKind::Elite, elite_config(1)));
-        assert_eq!(run.board.config(), elite_config(1));
+        assert_eq!(run.board.as_ref().unwrap().config(), elite_config(1));
         seen = true;
     }
     assert!(seen, "no elite next to the start in 20 seeds");
@@ -872,7 +900,7 @@ mod map {
     #[test]
     fn shop_boards_are_ordinary() {
         for (floor, &config) in FLOORS.iter().enumerate() {
-            assert_eq!(room_config(floor, RoomKind::Shop), config);
+            assert_eq!(room_config(floor, RoomKind::Shop), Some(config));
         }
     }
 
@@ -920,8 +948,8 @@ mod map {
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");
             assert_eq!((e.width, e.height), (o.width, o.height));
             assert!(e.validate().is_ok(), "{e:?}");
-            assert_eq!(room_config(floor, RoomKind::Ordinary), o);
-            assert_eq!(room_config(floor, RoomKind::Elite), e);
+            assert_eq!(room_config(floor, RoomKind::Ordinary), Some(o));
+            assert_eq!(room_config(floor, RoomKind::Elite), Some(e));
         }
     }
 }
@@ -1309,7 +1337,7 @@ mod relic_effects {
             };
             let room = MapPos::new(FLOOR_COUNT - 1, column);
             run.path.push(room);
-            run.board = room_board(run.seed, &run.map, room);
+            run.board = room_board(run.seed, room, run.map.kind(room));
             let (_, events) = clear_room(&mut run);
             assert_eq!(events.last(), Some(&RunEvent::RunWon));
             assert!(
@@ -1430,13 +1458,18 @@ mod relic_effects {
         for seed in 0..30 {
             let (run, events, plain) = first_reveals(seed, &[Relic::Lantern]);
             let room = run.view().position();
-            let tile =
-                relics::lantern_tile(&plain.board, relics::draw_rng(seed, room, Draw::Lantern))
-                    .unwrap();
-            assert_eq!(plain.board.mine_at(tile), Some(false));
-            assert_eq!(plain.view().board().tile(tile), Some(TileView::Hidden));
+            let tile = relics::lantern_tile(
+                plain.board.as_ref().unwrap(),
+                relics::draw_rng(seed, room, Draw::Lantern),
+            )
+            .unwrap();
+            assert_eq!(plain.board.as_ref().unwrap().mine_at(tile), Some(false));
+            assert_eq!(
+                plain.view().board().unwrap().tile(tile),
+                Some(TileView::Hidden)
+            );
             assert!(matches!(
-                run.view().board().tile(tile),
+                run.view().board().unwrap().tile(tile),
                 Some(TileView::Revealed(_))
             ));
             // A tile with no mines around it, when the board has one hidden.
@@ -1466,7 +1499,7 @@ mod relic_effects {
             .flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
             .filter(|&(nx, ny)| (nx, ny) != (x, y))
             .filter_map(|(nx, ny)| Some(Pos::new(u16::try_from(nx).ok()?, u16::try_from(ny).ok()?)))
-            .filter(|&near| run.board.mine_at(near) == Some(true))
+            .filter(|&near| run.board.as_ref().unwrap().mine_at(near) == Some(true))
             .count()
     }
 
@@ -1475,11 +1508,16 @@ mod relic_effects {
         for seed in 0..30 {
             let (run, events, plain) = first_reveals(seed, &[Relic::Detector]);
             let room = run.view().position();
-            let tile =
-                relics::detector_tile(&plain.board, relics::draw_rng(seed, room, Draw::Detector))
-                    .unwrap();
-            assert_eq!(plain.board.mine_at(tile), Some(true));
-            assert_eq!(run.view().board().tile(tile), Some(TileView::Flagged));
+            let tile = relics::detector_tile(
+                plain.board.as_ref().unwrap(),
+                relics::draw_rng(seed, room, Draw::Detector),
+            )
+            .unwrap();
+            assert_eq!(plain.board.as_ref().unwrap().mine_at(tile), Some(true));
+            assert_eq!(
+                run.view().board().unwrap().tile(tile),
+                Some(TileView::Flagged)
+            );
             assert!(events.contains(&RunEvent::RelicUsed {
                 relic: Relic::Detector
             }));
@@ -1520,7 +1558,8 @@ mod relic_effects {
         // Lantern the other.
         let mut run = Run::new(0);
         run.relics = vec![Relic::Lantern];
-        run.board = Board::with_mine_hits(BoardConfig::new(3, 3, 7), 1, MineHits::Survive).unwrap();
+        run.board =
+            Some(Board::with_mine_hits(BoardConfig::new(3, 3, 7), 1, MineHits::Survive).unwrap());
         let events = run.apply(reveal(pos(1, 1))).unwrap();
         assert!(
             events.contains(&RunEvent::RelicUsed {
@@ -1676,5 +1715,433 @@ mod relic_effects {
             taken += run.relics.len();
         }
         assert!(taken > 0);
+    }
+}
+
+mod encounter_map {
+    use super::*;
+    use crate::map::{ENCOUNTER_CHANCE, ENCOUNTER_KINDS, EncounterTables};
+
+    fn encounters_on(map: &Map, floor: usize) -> Vec<(usize, Encounter)> {
+        (0..MAP_WIDTH)
+            .filter_map(|column| match map.kind(MapPos::new(floor, column)) {
+                RoomKind::Encounter(kind) => Some((column, kind)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_encounter_on_each_middle_floor() {
+        for seed in 0..500 {
+            let map = Map::generate(seed);
+            for floor in 0..FLOOR_COUNT {
+                let found = encounters_on(&map, floor);
+                let expected = usize::from(floor > 0 && floor + 1 < FLOOR_COUNT);
+                assert_eq!(found.len(), expected, "seed {seed} floor {floor}");
+                assert_eq!(map.encounter(floor), found.first().copied());
+            }
+        }
+        assert_eq!(ENCOUNTER_CHANCE[0], 0, "the run starts on a board");
+        assert_eq!(ENCOUNTER_CHANCE[FLOOR_COUNT - 1], 0);
+    }
+
+    #[test]
+    fn encounters_take_uniform_free_columns() {
+        // Among the columns with neither an elite nor the shop, left to
+        // right, each place holds the encounter about equally often.
+        let mut by_free = [[0_u32; MAP_WIDTH]; MAP_WIDTH + 1];
+        for seed in 0..4_000 {
+            let map = Map::generate(seed);
+            for floor in 1..FLOOR_COUNT - 1 {
+                let free: Vec<usize> = (0..MAP_WIDTH)
+                    .filter(|&c| {
+                        let kind = map.kind(MapPos::new(floor, c));
+                        kind != RoomKind::Elite && kind != RoomKind::Shop
+                    })
+                    .collect();
+                let (column, _) = map.encounter(floor).unwrap();
+                let place = free.iter().position(|&c| c == column).unwrap();
+                by_free[free.len()][place] += 1;
+            }
+        }
+        for free in [2, 3] {
+            let counts = &by_free[free][..free];
+            let total: u32 = counts.iter().sum();
+            let expected = total / u32::try_from(free).unwrap();
+            for &count in counts {
+                assert!(
+                    count.abs_diff(expected) * 100 < expected * 10,
+                    "{free} free: {counts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn both_kinds_about_half() {
+        let mut rests = 0;
+        let mut total = 0;
+        for seed in 0..2_000 {
+            let map = Map::generate(seed);
+            for floor in 1..FLOOR_COUNT - 1 {
+                let (_, kind) = map.encounter(floor).unwrap();
+                rests += u32::from(kind == Encounter::Rest);
+                total += 1;
+            }
+        }
+        assert!(
+            rests.abs_diff(total / 2) * 100 < total / 2 * 5,
+            "{rests} rests of {total}"
+        );
+        assert_eq!(Encounter::ALL.len(), ENCOUNTER_KINDS);
+    }
+
+    #[test]
+    fn encounters_are_hidden_until_entered() {
+        let mut run = cleared_first_room(3);
+        for floor in 1..FLOOR_COUNT {
+            let Some((column, _)) = run.map.encounter(floor) else {
+                continue;
+            };
+            let tile = run.view().map().tile(MapPos::new(floor, column));
+            assert!(
+                !matches!(
+                    tile,
+                    MapTile::Entered { .. } | MapTile::Fogged { shop: true }
+                ),
+                "floor {floor}: {tile:?}"
+            );
+        }
+        // Once entered, the kind shows.
+        let (column, kind) = run.map.encounter(1).unwrap();
+        if Map::reachable(start()).any(|room| room.column == column) {
+            run.apply(RunAction::Enter(column)).unwrap();
+            assert_eq!(
+                run.view().map().tile(MapPos::new(1, column)),
+                MapTile::Entered {
+                    kind: RoomKind::Encounter(kind),
+                    danger: run.map.danger(MapPos::new(1, column)),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn danger_counts_no_encounters() {
+        for seed in 0..100 {
+            let map = Map::generate(seed);
+            for floor in 0..FLOOR_COUNT {
+                for column in 0..MAP_WIDTH {
+                    let pos = MapPos::new(floor, column);
+                    let elites = (floor.saturating_sub(1)..=(floor + 1).min(FLOOR_COUNT - 1))
+                        .flat_map(|f| {
+                            (column.saturating_sub(1)..=(column + 1).min(MAP_WIDTH - 1))
+                                .map(move |c| MapPos::new(f, c))
+                        })
+                        .filter(|&n| n != pos && map.kind(n) == RoomKind::Elite)
+                        .count();
+                    assert_eq!(usize::from(map.danger(pos)), elites);
+                }
+            }
+        }
+    }
+
+    /// For seed 0, each floor's encounter room.
+    const PINNED_ENCOUNTERS: [Option<(usize, Encounter)>; FLOOR_COUNT] = [
+        None,
+        Some((0, Encounter::Treasure)),
+        Some((1, Encounter::Treasure)),
+        Some((4, Encounter::Rest)),
+        Some((1, Encounter::Treasure)),
+        None,
+    ];
+
+    #[test]
+    fn encounters_are_pinned() {
+        let map = Map::generate(0);
+        let encounters: Vec<_> = (0..FLOOR_COUNT).map(|floor| map.encounter(floor)).collect();
+        assert_eq!(encounters, PINNED_ENCOUNTERS);
+    }
+
+    #[test]
+    fn tables_dont_move_the_map() {
+        for seed in 0..200 {
+            let plain = Map::generate(seed);
+            for floor in 0..FLOOR_COUNT {
+                let mut tables = EncounterTables::DEFAULT;
+                tables.chance[floor] = 0;
+                let mut weighted = EncounterTables::DEFAULT;
+                weighted.weights[floor] = [5, 1];
+                for (changed, tables) in [(true, tables), (false, weighted)] {
+                    let map = Map::generate_with(seed, tables);
+                    for f in 0..FLOOR_COUNT {
+                        assert_eq!(map.shop(f), plain.shop(f));
+                        for c in 0..MAP_WIDTH {
+                            let pos = MapPos::new(f, c);
+                            assert_eq!(map.scouted(pos), plain.scouted(pos));
+                            assert_eq!(
+                                map.kind(pos) == RoomKind::Elite,
+                                plain.kind(pos) == RoomKind::Elite
+                            );
+                        }
+                        if f == floor && changed {
+                            assert_eq!(map.encounter(f), None);
+                        } else if f == floor {
+                            // Other weights may change the kind, never the column.
+                            assert_eq!(
+                                map.encounter(f).map(|(c, _)| c),
+                                plain.encounter(f).map(|(c, _)| c)
+                            );
+                        } else {
+                            assert_eq!(map.encounter(f), plain.encounter(f), "seed {seed}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+mod encounter_rooms {
+    use super::*;
+    use crate::encounters::{REST_HEAL, TREASURE_GOLD};
+
+    /// A run whose first room is cleared, with 3 health and no gold, and the
+    /// seed of a map with an encounter of `kind` reachable from it.
+    fn before(kind: Encounter) -> (Run, usize) {
+        for seed in 0..100 {
+            let map = Map::generate(seed);
+            let Some((column, found)) = map.encounter(1) else {
+                continue;
+            };
+            if found != kind || !Map::reachable(start()).any(|room| room.column == column) {
+                continue;
+            }
+            let mut run = cleared_first_room(seed);
+            run.health = 3;
+            run.gold = 0;
+            return (run, column);
+        }
+        panic!("no {kind:?} next to the start in 100 seeds");
+    }
+
+    /// A run just entered into an encounter of `kind` on floor 2.
+    fn at(kind: Encounter) -> Run {
+        let (mut run, column) = before(kind);
+        run.apply(RunAction::Enter(column)).unwrap();
+        run
+    }
+
+    #[test]
+    fn entering_an_encounter_room() {
+        let (mut run, column) = before(Encounter::Rest);
+        let room = MapPos::new(1, column);
+        let events = run.apply(RunAction::Enter(column)).unwrap();
+        assert_eq!(
+            events,
+            [
+                RunEvent::RoomEntered {
+                    room,
+                    kind: RoomKind::Encounter(Encounter::Rest),
+                    danger: run.map.danger(room),
+                    board: None,
+                },
+                RunEvent::RoomCleared { room },
+                RunEvent::EncounterOpened {
+                    encounter: Encounter::Rest
+                },
+            ]
+        );
+        assert!(run.view().board().is_none());
+        assert_eq!(run.view().encounter(), Some(Encounter::Rest));
+        // Moving straight on.
+        let next = run.view().map().reachable().next().unwrap();
+        let events = run.apply(RunAction::Enter(next.column)).unwrap();
+        assert!(matches!(events[0], RunEvent::RoomEntered { room, .. } if room == next));
+        assert_eq!(run.view().encounter(), None);
+    }
+
+    #[test]
+    fn no_board_to_play() {
+        let mut run = at(Encounter::Treasure);
+        let before = run.clone();
+        for action in [reveal(pos(0, 0)), RunAction::Hint] {
+            assert_eq!(run.apply(action), Err(RunRejection::NoBoard));
+        }
+        assert_eq!(run, before);
+    }
+
+    #[test]
+    fn rest_heals_up_to_the_maximum() {
+        for (health, healed) in [(1, 3), (2, 3)] {
+            let mut run = at(Encounter::Rest);
+            run.health = health;
+            let events = run.apply(RunAction::Choose(0)).unwrap();
+            assert_eq!(
+                events,
+                [
+                    RunEvent::EncounterChosen {
+                        index: 0,
+                        option: EncounterOption::Rest { heal: REST_HEAL }
+                    },
+                    RunEvent::Healed { health: healed },
+                ]
+            );
+            assert_eq!(run.view().health(), healed);
+            assert_eq!(run.view().encounter(), None);
+        }
+    }
+
+    #[test]
+    fn treasure_gives_gold() {
+        let mut run = at(Encounter::Treasure);
+        run.gold = 10;
+        let events = run.apply(RunAction::Choose(0)).unwrap();
+        assert_eq!(
+            events[1],
+            RunEvent::GoldGained {
+                amount: TREASURE_GOLD,
+                total: 40
+            }
+        );
+        assert_eq!(run.view().gold(), 40);
+        // One choice per encounter.
+        assert_eq!(
+            run.apply(RunAction::Choose(0)),
+            Err(RunRejection::NoEncounter)
+        );
+    }
+
+    #[test]
+    fn refusals() {
+        // Resting at full health.
+        let mut run = at(Encounter::Rest);
+        let before = run.clone();
+        assert_eq!(run.view().can_choose(0), Err(RunRejection::FullHealth));
+        assert_eq!(
+            run.apply(RunAction::Choose(0)),
+            Err(RunRejection::FullHealth)
+        );
+        assert_eq!(run.view().encounter(), Some(Encounter::Rest));
+        // No such option.
+        assert_eq!(
+            run.apply(RunAction::Choose(1)),
+            Err(RunRejection::NoSuchOption)
+        );
+        assert_eq!(run, before);
+        // No encounter in a board room.
+        let mut run = Run::new(1);
+        assert_eq!(
+            run.apply(RunAction::Choose(0)),
+            Err(RunRejection::NoEncounter)
+        );
+    }
+
+    #[test]
+    fn leaving_an_encounter_behind() {
+        let mut run = at(Encounter::Treasure);
+        let next = run
+            .view()
+            .map()
+            .reachable()
+            .find(|&room| run.map.kind(room).has_board())
+            .unwrap();
+        run.apply(RunAction::Enter(next.column)).unwrap();
+        assert_eq!(run.view().gold(), 0);
+        assert_eq!(
+            run.apply(RunAction::Choose(0)),
+            Err(RunRejection::NoEncounter)
+        );
+    }
+
+    #[test]
+    fn encounter_rooms_earn_no_room_gold() {
+        let (mut run, column) = before(Encounter::Rest);
+        run.relics.push(Relic::Purse);
+        let events = run.apply(RunAction::Enter(column)).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RunEvent::GoldEarned { .. } | RunEvent::GoldGained { .. }))
+        );
+        assert_eq!(run.view().gold(), 0);
+    }
+
+    #[test]
+    fn reading_an_encounter() {
+        let run = at(Encounter::Rest);
+        let view = run.view();
+        assert!(view.board().is_none());
+        assert_eq!(view.encounter(), Some(Encounter::Rest));
+        assert_eq!(
+            Encounter::Rest.options(),
+            [EncounterOption::Rest { heal: REST_HEAL }]
+        );
+        assert_eq!(view.can_choose(0), Err(RunRejection::FullHealth));
+    }
+
+    #[test]
+    fn same_seed_same_encounters() {
+        // Two runs of a seed reach floor 3's encounter by different paths.
+        let mut met = 0;
+        for seed in 0..30 {
+            let Some((column, kind)) = Map::generate(seed).encounter(2) else {
+                continue;
+            };
+            let vias: Vec<usize> = Map::reachable(start())
+                .map(|room| room.column)
+                .filter(|via| via.abs_diff(column) <= 1)
+                .collect();
+            if vias.len() < 2 {
+                continue;
+            }
+            let mut seen = Vec::new();
+            for via in &vias[..2] {
+                let mut run = cleared_first_room(seed);
+                run.apply(RunAction::Enter(*via)).unwrap();
+                clear_room(&mut run);
+                if run.view().status() != RunStatus::InProgress {
+                    break;
+                }
+                run.apply(RunAction::Enter(column)).unwrap();
+                seen.push(run.view().encounter());
+            }
+            if seen.len() == 2 {
+                assert_eq!(seen, [Some(kind), Some(kind)], "seed {seed}");
+                met += 1;
+            }
+        }
+        assert!(met > 0);
+    }
+
+    #[test]
+    fn an_encounter_on_the_last_floor_wins() {
+        // Not with the default tables: a tuned map with one there.
+        let mut tables = crate::map::EncounterTables::DEFAULT;
+        let last = FLOOR_COUNT - 1;
+        tables.chance[last] = 100;
+        tables.weights[last] = [1, 1];
+        let mut run = Run::new(5);
+        run.map = Map::generate_with(5, tables);
+        let (column, kind) = run.map.encounter(last).unwrap();
+        run.path.push(MapPos::new(last - 1, column));
+        run.board = None;
+        let events = run.apply(RunAction::Enter(column)).unwrap();
+        let room = MapPos::new(last, column);
+        assert_eq!(
+            events[0],
+            RunEvent::RoomEntered {
+                room,
+                kind: RoomKind::Encounter(kind),
+                danger: run.map.danger(room),
+                board: None,
+            }
+        );
+        assert_eq!(
+            events[1..],
+            [RunEvent::RoomCleared { room }, RunEvent::RunWon]
+        );
+        assert_eq!(run.view().status(), RunStatus::Won);
     }
 }
