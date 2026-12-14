@@ -39,10 +39,18 @@
 //! stock one. The [`relics`] module lists
 //! where each acts.
 //!
+//! A run is created from a seed and a setup ([`RunSetup`], see [`setup`]):
+//! a relic pool and an event pool, which limit what its offers, shops,
+//! events and puzzles may draw and what events its map may place, and a
+//! loadout ([`Loadout`]), what it starts with. A pool only filters draws,
+//! so the default setup (every relic, every event, the Standard loadout)
+//! is the game as it was before setups: [`Run::new`] uses it.
+//!
 //! Like a board, a run is driven by actions and answers with events, and is
-//! fully reproducible from its seed and the actions played
-//! ([`Run::replay`]). The map, and each room's board seed ([`room_seed`]),
-//! depend only on the run's seed and the room's map position.
+//! fully reproducible from its seed, its setup and the actions played
+//! ([`Run::replay_with`], or [`Run::replay`] for the default setup). The
+//! map's layout, and each room's board seed ([`room_seed`]), depend only on
+//! the run's seed and the room's map position.
 //!
 //! ```
 //! use mineswept_core::{Action, Pos};
@@ -79,6 +87,7 @@ pub mod encounters;
 mod map;
 pub mod puzzles;
 pub mod relics;
+pub mod setup;
 #[cfg(test)]
 mod tests;
 
@@ -88,6 +97,7 @@ pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_s
 use puzzles::Puzzle;
 pub use puzzles::{PuzzleAnswer, PuzzleView};
 pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
+pub use setup::{EventPool, HOARDER_GOLD, Loadout, RelicPool, RunSetup};
 
 /// Health at the start of a run.
 pub const STARTING_HEALTH: u8 = BASE_MAX_HEALTH;
@@ -110,7 +120,8 @@ pub const SHOP_SIGHT_FLOORS: usize = 2;
 /// How many columns either side of a room entered the player sees shops.
 pub const SHOP_SIGHT_COLUMNS: usize = 2;
 
-/// Hint charges at the start of a run: each [`RunAction::Hint`] spends one.
+/// Hint charges at the start of a run with the Standard loadout: each
+/// [`RunAction::Hint`] spends one.
 pub const STARTING_HINTS: u8 = 2;
 
 /// Gold for clearing an ordinary room.
@@ -462,6 +473,7 @@ pub enum RunStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     seed: u64,
+    setup: RunSetup,
     map: Map,
     /// The rooms entered, in order; the last is the current room.
     path: Vec<MapPos>,
@@ -492,19 +504,31 @@ pub struct Run {
 }
 
 impl Run {
-    /// A new run, in the middle room of the first floor with full health.
+    /// A new run with the default setup ([`RunSetup::default`]), in the
+    /// middle room of the first floor with full health.
     #[must_use]
     pub fn new(seed: u64) -> Self {
-        let map = Map::generate(seed);
+        Self::with_setup(seed, RunSetup::default())
+    }
+
+    /// A new run seeded with `seed`, drawing from `setup`'s pools and
+    /// starting as its loadout says, in the middle room of the first floor
+    /// with full health. The loadout's relic, if any, is owned from the
+    /// start, as if taken, whatever the relic pool holds.
+    #[must_use]
+    pub fn with_setup(seed: u64, setup: RunSetup) -> Self {
+        let map = Map::generate_with(seed, map::EncounterTables::DEFAULT, setup.events);
         let start = MapPos::new(0, START_COLUMN);
-        Self {
+        let loadout = setup.loadout;
+        let mut run = Self {
             seed,
+            setup,
             board: room_board(seed, start, map.kind(start)),
             map,
             path: vec![start],
             health: STARTING_HEALTH,
-            gold: 0,
-            hint_charges: STARTING_HINTS,
+            gold: loadout.gold(),
+            hint_charges: loadout.hint_charges(),
             shop: None,
             relics: Vec::new(),
             offer: None,
@@ -513,7 +537,11 @@ impl Run {
             puzzle: None,
             charm_ready: true,
             status: RunStatus::InProgress,
+        };
+        if let Some(relic) = loadout.relic() {
+            run.take_relic(relic);
         }
+        run
     }
 
     /// The run's seed.
@@ -723,7 +751,7 @@ impl Run {
         self.encounter = None;
         self.encounter_relic = None;
         self.puzzle = (kind == RoomKind::Encounter(Encounter::Puzzle))
-            .then(|| Puzzle::generate(self.seed, room, &self.relics));
+            .then(|| Puzzle::generate(self.seed, room, self.setup.relics, &self.relics));
         self.charm_ready = true;
         let board = self
             .board
@@ -749,7 +777,7 @@ impl Run {
             } else {
                 let relic = match encounter {
                     Encounter::Event(event) if event.offers_relic() => {
-                        relics::event_relic(self.seed, room, &self.relics)
+                        relics::event_relic(self.seed, room, self.setup.relics, &self.relics)
                     }
                     _ => None,
                 };
@@ -822,13 +850,13 @@ impl Run {
             });
             let last = room.floor + 1 == FLOOR_COUNT;
             if kind == RoomKind::Shop {
-                let relic = relics::shop_relic(self.seed, room, &self.relics);
+                let relic = relics::shop_relic(self.seed, room, self.setup.relics, &self.relics);
                 let stock = Stock::with_relic(relic);
                 self.shop = Some(stock);
                 events.push(RunEvent::ShopOpened { stock });
             }
             if kind == RoomKind::Elite && !last {
-                let offered = relics::offer(self.seed, room, &self.relics);
+                let offered = relics::offer(self.seed, room, self.setup.relics, &self.relics);
                 if !offered.is_empty() {
                     self.offer = Some(offered.clone());
                     events.push(RunEvent::RelicsOffered { relics: offered });
@@ -935,8 +963,9 @@ impl Run {
         *self.path.last().expect("a run is always in a room")
     }
 
-    /// Plays `actions` on a new run seeded with `seed`, returning the run
-    /// and every event in order.
+    /// Plays `actions` on a new run seeded with `seed` and the default
+    /// setup, returning the run and every event in order. A run with another
+    /// setup replays only with [`Run::replay_with`].
     ///
     /// # Errors
     ///
@@ -945,7 +974,21 @@ impl Run {
         seed: u64,
         actions: &[RunAction],
     ) -> Result<(Self, Vec<RunEvent>), (usize, RunRejection)> {
-        let mut run = Self::new(seed);
+        Self::replay_with(seed, RunSetup::default(), actions)
+    }
+
+    /// Plays `actions` on a new run seeded with `seed` from `setup`,
+    /// returning the run and every event in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the index of the first refused action and why.
+    pub fn replay_with(
+        seed: u64,
+        setup: RunSetup,
+        actions: &[RunAction],
+    ) -> Result<(Self, Vec<RunEvent>), (usize, RunRejection)> {
+        let mut run = Self::with_setup(seed, setup);
         let mut events = Vec::new();
         for (index, &action) in actions.iter().enumerate() {
             events.extend(run.apply(action).map_err(|rejection| (index, rejection))?);
@@ -994,6 +1037,12 @@ impl<'a> RunView<'a> {
     #[must_use]
     pub fn max_health(&self) -> u8 {
         relics::max_health(&self.run.relics)
+    }
+
+    /// What the run was created from besides its seed.
+    #[must_use]
+    pub const fn setup(&self) -> RunSetup {
+        self.run.setup
     }
 
     /// The relics owned, in the order taken.

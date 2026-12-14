@@ -21,6 +21,7 @@ use mineswept_solver::{Knowledge, analyse};
 use crate::encounters::Gain;
 use crate::map::MapPos;
 use crate::relics::{self, Draw, Relic};
+use crate::setup::RelicPool;
 
 /// A puzzle's board: its size and mines. A tuning value.
 pub const PUZZLE_CONFIG: BoardConfig = BoardConfig::new(6, 6, 8);
@@ -72,9 +73,9 @@ pub(crate) struct Puzzle {
 }
 
 impl Puzzle {
-    /// The puzzle of `room` in a run seeded with `run_seed`, with `owned`
-    /// relics.
-    pub(crate) fn generate(run_seed: u64, room: MapPos, owned: &[Relic]) -> Self {
+    /// The puzzle of `room` in a run seeded with `run_seed`, with relic
+    /// `pool` and `owned` relics.
+    pub(crate) fn generate(run_seed: u64, room: MapPos, pool: RelicPool, owned: &[Relic]) -> Self {
         let mut rng = relics::draw_rng(run_seed, room, Draw::Puzzle);
         // The reward is drawn first, so tuning the generator never changes it.
         let drawn = match rng.below(3) {
@@ -83,7 +84,7 @@ impl Puzzle {
             _ => Gain::Relic,
         };
         let relic = if drawn == Gain::Relic {
-            relics::event_relic(run_seed, room, owned)
+            relics::event_relic(run_seed, room, pool, owned)
         } else {
             None
         };

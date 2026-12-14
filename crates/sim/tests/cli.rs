@@ -377,3 +377,72 @@ fn unwritable_profile_exits_1() {
         stderr(&output)
     );
 }
+
+#[test]
+fn default_setup_unchanged() {
+    let args = ["runs", "--runs", "50", "--seed", "2"];
+    let plain = sim(&args);
+    let standard = sim(&[&args[..], &["--loadout", "standard"]].concat());
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(stdout(&plain), stdout(&standard));
+    assert!(!stdout(&plain).contains("loadout"));
+}
+
+#[test]
+fn runs_with_a_loadout() {
+    let output = sim(&["runs", "--loadout", "hoarder", "--runs", "50"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.lines().next().unwrap().contains(", loadout hoarder,"),
+        "{out}"
+    );
+    let spent: f64 = out
+        .lines()
+        .find_map(|line| line.strip_prefix("gold spent per run"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(spent > 0.0, "{out}");
+}
+
+#[test]
+fn runs_with_pools_named() {
+    let output = sim(&[
+        "runs",
+        "--relics",
+        "heart,purse,satchel,charm",
+        "--events",
+        "herbalist,prospector,tinker",
+        "--runs",
+        "50",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let header = stdout(&output).lines().next().unwrap().to_owned();
+    assert!(
+        header.contains(", relics heart+purse+satchel+charm"),
+        "{header}"
+    );
+    assert!(header.contains(", events "), "{header}");
+    for event in ["herbalist", "prospector", "tinker"] {
+        assert!(header.contains(event), "{header}");
+    }
+    assert!(!header.contains("loadout"), "{header}");
+}
+
+#[test]
+fn runs_reject_unknown_setup_names() {
+    assert_usage_error(
+        &sim(&["runs", "--loadout", "knight"]),
+        "unknown loadout \"knight\"",
+    );
+    assert_usage_error(
+        &sim(&["runs", "--relics", "heart,sword"]),
+        "unknown relic \"sword\"",
+    );
+    assert_usage_error(
+        &sim(&["runs", "--events", "party"]),
+        "unknown event \"party\"",
+    );
+}

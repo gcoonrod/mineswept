@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 use mineswept_core::{Action, Board, BoardConfig, BoardView};
-use mineswept_run::{Relic, Run, RunAction, RunEvent, RunRejection, RunView, ShopItem};
+use mineswept_run::{Relic, Run, RunAction, RunEvent, RunRejection, RunSetup, RunView, ShopItem};
 
 /// A run, or a single board.
 #[derive(Debug, Clone)]
@@ -21,11 +21,18 @@ pub struct Game {
 }
 
 impl Game {
-    /// A new run seeded with `seed`, or a single board of `single_board`'s
-    /// size when one is given.
+    /// A new run seeded with `seed` with the default setup, or a single
+    /// board of `single_board`'s size when one is given.
+    #[cfg(test)]
     pub fn new(single_board: Option<BoardConfig>, seed: u64) -> Self {
+        Self::with_setup(single_board, RunSetup::DEFAULT, seed)
+    }
+
+    /// A new run seeded with `seed` from `setup`, or a single board of
+    /// `single_board`'s size when one is given.
+    pub fn with_setup(single_board: Option<BoardConfig>, setup: RunSetup, seed: u64) -> Self {
         let play = match single_board {
-            None => Play::Run(Box::new(Run::new(seed))),
+            None => Play::Run(Box::new(Run::with_setup(seed, setup))),
             Some(config) => {
                 Play::Board(Board::new(config, seed).expect("board settings are validated"))
             }

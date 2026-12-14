@@ -25,7 +25,8 @@ pub use game::{
 pub use replay::{Ending, Replay, record_text};
 pub use runs::{
     CautiousPath, PathKind, PathPolicy, RandomPath, RunAbandoned, RunBatchReport, RunOptions,
-    RunOutcome, RunRecord, Skip, item_from_name, item_name, play_run, run_runs,
+    RunOutcome, RunRecord, Skip, event_from_name, item_from_name, item_name, loadout_from_name,
+    loadout_name, play_run, relic_from_name, run_runs,
 };
 
 use mineswept_core::BoardConfig;

@@ -13,6 +13,7 @@ use mineswept_core::{BoardConfig, GameRng};
 
 use crate::FLOORS;
 use crate::encounters::{EVENT_COUNT, Event};
+use crate::setup::EventPool;
 
 /// Rooms on each floor of the map.
 pub const MAP_WIDTH: usize = 5;
@@ -150,13 +151,18 @@ impl Map {
     /// one ([`has_shop`]) puts it in a column without an elite, uniformly.
     /// After the shops come the encounter rooms, so that nothing before them
     /// moves: see [`ENCOUNTER_CHANCE`].
+    ///
+    /// Every event may be placed: a run's event pool
+    /// ([`RunSetup`](crate::RunSetup)) changes no draw, only the kind of an
+    /// event room whose event is outside it, which then holds the first
+    /// pooled event not yet placed, in shuffled order, or else a treasure.
     #[must_use]
     pub fn generate(run_seed: u64) -> Self {
-        Self::generate_with(run_seed, EncounterTables::DEFAULT)
+        Self::generate_with(run_seed, EncounterTables::DEFAULT, EventPool::FULL)
     }
 
-    /// [`Map::generate`], with the given encounter tables.
-    pub(crate) fn generate_with(run_seed: u64, tables: EncounterTables) -> Self {
+    /// [`Map::generate`], with the given encounter tables and event pool.
+    pub(crate) fn generate_with(run_seed: u64, tables: EncounterTables, pool: EventPool) -> Self {
         let mut rng = GameRng::new(run_seed ^ MAP_SALT);
         let mut elites = [[false; MAP_WIDTH]; FLOOR_COUNT];
         // Draw order is part of the map format: floors in order, each its
@@ -223,11 +229,13 @@ impl Map {
                 .expect("the pick is below the total weight");
             kinds[floor] = Some((free[index], kind));
         }
-        // Then one shuffle of the events, whatever the tables hold, giving
-        // each floor its own slot: no event repeats, and tuning one floor
-        // never changes another floor's event.
+        // Then one shuffle of the events, whatever the tables and the pool
+        // hold, giving each floor its own slot: no event repeats, and tuning
+        // one floor never changes another floor's event. Nothing is drawn
+        // after it, so the pool, applied here, moves no draw.
         let mut events = Event::ALL;
         rng.partial_shuffle(&mut events, EVENT_COUNT);
+        let mut placed = EventPool::EMPTY;
         for (floor, encounter) in encounters.iter_mut().enumerate() {
             let Some((column, kind)) = kinds[floor] else {
                 continue;
@@ -235,7 +243,16 @@ impl Map {
             let kind = match kind {
                 0 => Encounter::Rest,
                 1 => Encounter::Treasure,
-                2 => Encounter::Event(events[floor]),
+                2 => {
+                    let open = |event: Event| pool.contains(event) && !placed.contains(event);
+                    let event = Some(events[floor])
+                        .filter(|&event| open(event))
+                        .or_else(|| events.into_iter().find(|&event| open(event)));
+                    event.map_or(Encounter::Treasure, |event| {
+                        placed = placed.with(event);
+                        Encounter::Event(event)
+                    })
+                }
                 _ => Encounter::Puzzle,
             };
             *encounter = Some((column, kind));
