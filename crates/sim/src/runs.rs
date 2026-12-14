@@ -4,6 +4,7 @@
 use std::fmt;
 
 use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng, TileView};
+use mineswept_meta::{Profile, RunSummary, Tally};
 use mineswept_run::{
     Cost, Encounter, EncounterOption, FLOOR_COUNT, Gain, MAP_WIDTH, MapPos, Relic, RoomKind, Run,
     RunAction, RunEvent, RunRejection, RunStatus, RunView, ShopItem, elite_chances,
@@ -211,6 +212,10 @@ pub struct RunRecord {
     pub puzzle_gold: u32,
     /// Hint charges gained from solved puzzles.
     pub puzzle_hints: u32,
+    /// What a profile records of the run, at ladder level 0.
+    pub summary: RunSummary,
+    /// Folds the run's events into `summary`.
+    tally: Tally,
 }
 
 impl RunRecord {
@@ -370,6 +375,8 @@ impl RunRecord {
     fn new(seed: u64) -> Self {
         Self {
             seed,
+            summary: Tally::new(0).summary(),
+            tally: Tally::new(0),
             actions: Vec::new(),
             outcome: RunOutcome::Won,
             floor: 0,
@@ -408,6 +415,8 @@ impl RunRecord {
     /// puzzle open and unanswered when the action was played, if any: a
     /// mine revealed in it is no mine hit.
     fn count(&mut self, event: &RunEvent, bought_here: &mut bool, puzzle: Option<Gain>) {
+        self.tally.observe(event);
+        self.summary = self.tally.summary();
         match *event {
             RunEvent::Board(GameEvent::MineHit { .. }) => {
                 self.mines_hit += u32::from(puzzle.is_none());
@@ -678,6 +687,8 @@ pub struct RunBatchReport {
     pub puzzles_solved: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
+    /// Every run recorded in one new profile, in play order.
+    pub profile: Profile,
 }
 
 #[expect(
@@ -897,10 +908,12 @@ pub fn run_runs(
         puzzles: 0,
         puzzles_solved: 0,
         first_losses: Vec::new(),
+        profile: Profile::new(),
     };
     for _ in 0..runs {
         let seed = seeds.next_u64();
         let record = play_run(seed, agent, path, options);
+        report.profile.record(&record.summary);
         report.floors_cleared += record.floors_cleared() as u64;
         report.shop_visits += u64::from(record.shop_visits);
         report.shop_buys += u64::from(record.shop_buys);
@@ -1112,6 +1125,7 @@ impl fmt::Display for RunBatchReport {
 
 #[cfg(test)]
 mod tests {
+    use mineswept_meta::Ending;
     use mineswept_run::relics::SATCHEL_HINTS;
     use mineswept_run::{BASE_MAX_HEALTH, Event, STARTING_HINTS, Stock};
 
@@ -1524,6 +1538,54 @@ mod tests {
         let text = report.to_string();
         assert!(text.contains("puzzles per run"), "{text}");
         assert!(text.contains("puzzles solved per run"), "{text}");
+    }
+
+    #[test]
+    fn profile_recorded() {
+        let report = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            300,
+            0,
+        );
+        let profile = &report.profile;
+        assert_eq!(profile.runs, 300);
+        assert_eq!(profile.wins, u64::from(report.won));
+        let level = profile.levels[&0];
+        assert_eq!((level.runs, level.wins), (profile.runs, profile.wins));
+        assert_eq!(profile.levels.len(), 1);
+        // Elites cleared, not entered: a run can end in an elite room.
+        assert!(
+            profile.elites > 0 && profile.elites <= report.elites,
+            "{}",
+            profile.elites
+        );
+        assert_eq!(profile.puzzles, report.puzzles_solved);
+        assert!(report.won > 0);
+        assert_eq!(level.best_floor, 6);
+    }
+
+    #[test]
+    fn summaries_match_runs() {
+        for seed in 0..30 {
+            let record = play_run(
+                seed,
+                AgentKind::Rules,
+                PathKind::Random,
+                RunOptions::default(),
+            );
+            let summary = record.summary;
+            assert_eq!(usize::from(summary.floor), record.floor + 1, "seed {seed}");
+            let ending = match record.outcome {
+                RunOutcome::Won => Ending::Won,
+                RunOutcome::Lost => Ending::Lost,
+                RunOutcome::Abandoned(_) => Ending::Abandoned,
+            };
+            assert_eq!(summary.ending, ending, "seed {seed}");
+            assert_eq!(summary.puzzles, record.puzzles_solved, "seed {seed}");
+            assert!(summary.elites <= record.elites, "seed {seed}");
+        }
     }
 
     #[test]

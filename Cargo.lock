@@ -3618,6 +3618,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mineswept-meta"
+version = "0.6.0-dev"
+dependencies = [
+ "mineswept-core",
+ "mineswept-run",
+]
+
+[[package]]
 name = "mineswept-run"
 version = "0.6.0-dev"
 dependencies = [
@@ -3630,6 +3638,7 @@ name = "mineswept-sim"
 version = "0.6.0-dev"
 dependencies = [
  "mineswept-core",
+ "mineswept-meta",
  "mineswept-run",
  "mineswept-solver",
 ]
