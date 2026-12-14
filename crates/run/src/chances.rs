@@ -23,21 +23,32 @@ type Weight = u128;
 /// A floor's elites, one bit per column.
 type Layout = u8;
 
-/// The layouts a floor after the first can have, with their weights: the
-/// generator picks 1 or 2 elites with even odds, then the columns uniformly,
-/// so a single elite (1 in 5 of half the maps) weighs twice a pair (1 in 10).
-fn layouts(floor: usize) -> Vec<(Layout, u64)> {
+/// The layouts a floor after the first can have, with their weights, when
+/// each floor has `extra` more elites than at level 0: the generator picks
+/// `1 + extra` or `2 + extra` elites with even odds, then the columns
+/// uniformly. A layout of `k` elites is one of `C(5, k)`, so each weighs
+/// the other count's `C(5, k)`, divided by their common factor: at level 0
+/// a single elite (1 in 5 of half the maps) weighs 2 and a pair (1 in 10)
+/// weighs 1; with one more, pairs and triples (1 in 10 each) weigh 1.
+fn layouts(floor: usize, extra: usize) -> Vec<(Layout, u64)> {
     if floor == 0 {
         return vec![(0, 1)];
     }
-    let mut all = Vec::new();
-    for first in 0..MAP_WIDTH {
-        all.push((1 << first, 2));
-        for second in first + 1..MAP_WIDTH {
-            all.push(((1 << first) | (1 << second), 1));
-        }
-    }
-    all
+    let (fewer, more) = (1 + extra, 2 + extra);
+    let ways =
+        |k: usize| -> u64 { (0..k).fold(1, |n, i| n * (MAP_WIDTH - i) as u64 / (i as u64 + 1)) };
+    let (a, b) = (ways(more), ways(fewer));
+    let common = (1..=a.min(b))
+        .rev()
+        .find(|d| a % d == 0 && b % d == 0)
+        .unwrap_or(1);
+    (1..1_u8 << MAP_WIDTH)
+        .filter_map(|layout| match layout.count_ones() as usize {
+            k if k == fewer => Some((layout, a / common)),
+            k if k == more => Some((layout, b / common)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A room the player has entered: what it showed.
@@ -149,6 +160,7 @@ fn chances(
     shops: &[ShopSeen; FLOOR_COUNT],
     encounters: [Option<bool>; FLOOR_COUNT],
     current_floor: usize,
+    extra: usize,
 ) -> Vec<f64> {
     let top = current_floor + 1;
     if top >= FLOOR_COUNT {
@@ -165,7 +177,7 @@ fn chances(
     // States: (layout of the floor below, layout of this floor) -> weight.
     // Floor 0 has nothing below it, which reads as no elites.
     let mut states: BTreeMap<(Layout, Layout), Weight> = BTreeMap::new();
-    for (layout, weight) in layouts(0) {
+    for (layout, weight) in layouts(0, extra) {
         if kinds_fit(0, layout) {
             let weight = weight * encounter_weight(0, encounters[0], layout);
             states.insert((0, layout), Weight::from(weight));
@@ -174,7 +186,7 @@ fn chances(
     for (floor, &shop) in shops.iter().enumerate().take(top + 1).skip(1) {
         let mut next = BTreeMap::new();
         for (&(below, own), &weight) in &states {
-            for (above, layout_weight) in layouts(floor) {
+            for (above, layout_weight) in layouts(floor, extra) {
                 if !kinds_fit(floor, above) {
                     continue;
                 }
@@ -220,7 +232,8 @@ fn chances(
 /// being an elite, from what the player can see of the map: the kinds and
 /// danger numbers of the rooms entered, the danger numbers of the rooms they
 /// scouted, the shops in sight and the rooms in sight that are not shops,
-/// which rooms entered are encounters, and how maps are generated. Empty on
+/// which rooms entered are encounters, and how maps are generated at the
+/// run's ladder level ([`MapView::level`]). Empty on
 /// the last floor.
 ///
 /// ```
@@ -280,14 +293,17 @@ pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
         RoomKind::Encounter(_) => Some(true),
         RoomKind::Elite | RoomKind::Shop => None,
     });
-    chances(&seen, &shops, encounters, map.current().floor)
+    let extra = crate::ladder::extra_elites(map.level());
+    chances(&seen, &shops, encounters, map.current().floor, extra)
 }
 
 #[cfg(test)]
 #[expect(clippy::float_cmp, reason = "certain chances are exactly 0 or 1")]
 mod tests {
     use super::*;
-    use crate::{Map, Relic, Run};
+    use crate::ladder::{CROWDED, extra_elites};
+    use crate::map::EncounterTables;
+    use crate::{EventPool, Map, Relic, Run};
 
     /// Brute force: every map of floors 1 to `top`, weighted, kept if it
     /// agrees with `map` on the rooms in `path`; the share of weight with an
@@ -305,7 +321,7 @@ mod tests {
         sight_floors: 2,
     };
 
-    fn counted(map: &Map, path: &[MapPos], rules: MapRules) -> Vec<f64> {
+    fn counted(map: &Map, path: &[MapPos], rules: MapRules, extra: usize) -> Vec<f64> {
         let top = path.last().unwrap().floor + 1;
         let mut seen: Vec<Seen> = path
             .iter()
@@ -342,7 +358,7 @@ mod tests {
             combos = combos
                 .into_iter()
                 .flat_map(|(layout, weight)| {
-                    layouts(floor).into_iter().map(move |(next, w)| {
+                    layouts(floor, extra).into_iter().map(move |(next, w)| {
                         let mut layout = layout.clone();
                         layout.push(next);
                         (layout, weight * w)
@@ -431,9 +447,10 @@ mod tests {
         fitting
     }
 
-    /// A run of `seed` moved along `columns`, one per floor after the first.
-    fn walked(seed: u64, columns: &[usize]) -> Run {
-        let mut run = Run::new(seed);
+    /// A run of `seed` at `level` moved along `columns`, one per floor
+    /// after the first.
+    fn walked(seed: u64, level: u8, columns: &[usize]) -> Run {
+        let mut run = Run::with_setup(seed, crate::RunSetup::DEFAULT.at_level(level));
         for (floor, &column) in columns.iter().enumerate() {
             run.path.push(MapPos::new(floor + 1, column));
         }
@@ -442,32 +459,36 @@ mod tests {
 
     #[test]
     fn the_layouts_weigh_like_the_generator() {
-        let layouts = layouts(1);
-        assert_eq!(layouts.len(), 15);
-        assert_eq!(layouts.iter().map(|(_, w)| w).sum::<u64>(), 20);
-        // How often the generator makes each layout, over every floor
-        // after the first of 4,000 maps: 20,000 layouts.
-        let mut made: BTreeMap<Layout, u64> = BTreeMap::new();
-        for seed in 0..4_000 {
-            let map = Map::generate(seed);
-            for floor in 1..FLOOR_COUNT {
-                let layout = (0..MAP_WIDTH)
-                    .filter(|&c| map.kind(MapPos::new(floor, c)) == RoomKind::Elite)
-                    .fold(0, |layout, c| layout | (1 << c));
-                *made.entry(layout).or_insert(0) += 1;
+        for (level, extra, count) in [(0, 0, 15), (CROWDED, 1, 20)] {
+            let layouts = layouts(1, extra);
+            assert_eq!(layouts.len(), count);
+            let sum: u64 = layouts.iter().map(|(_, w)| w).sum();
+            assert_eq!(sum, 20);
+            // How often the generator makes each layout, over every floor
+            // after the first of 4,000 maps: 20,000 layouts.
+            let mut made: BTreeMap<Layout, u64> = BTreeMap::new();
+            for seed in 0..4_000 {
+                let map =
+                    Map::generate_with(seed, EncounterTables::DEFAULT, EventPool::FULL, level);
+                for floor in 1..FLOOR_COUNT {
+                    let layout = (0..MAP_WIDTH)
+                        .filter(|&c| map.kind(MapPos::new(floor, c)) == RoomKind::Elite)
+                        .fold(0, |layout, c| layout | (1 << c));
+                    *made.entry(layout).or_insert(0) += 1;
+                }
             }
-        }
-        let total: u64 = made.values().sum();
-        assert_eq!(made.len(), 15, "{made:?}");
-        // Each layout appears in proportion to its weight out of 20: a
-        // single elite 1,000 times per 10,000, a pair 500; within 15%.
-        for (layout, weight) in layouts {
-            let expected = total * weight / 20;
-            let count = made[&layout];
-            assert!(
-                count.abs_diff(expected) * 100 < expected * 15,
-                "{layout:05b}: {count} vs {expected}"
-            );
+            let total: u64 = made.values().sum();
+            assert_eq!(made.len(), count, "{made:?}");
+            // Each layout appears in proportion to its weight out of 20,
+            // within 15%.
+            for (layout, weight) in layouts {
+                let expected = total * weight / sum;
+                let count = made[&layout];
+                assert!(
+                    count.abs_diff(expected) * 100 < expected * 15,
+                    "level {level} {layout:05b}: {count} vs {expected}"
+                );
+            }
         }
     }
 
@@ -493,9 +514,11 @@ mod tests {
     fn certain_chances_are_right() {
         let (mut proven_elite, mut proven_clear) = (0, 0);
         for seed in 0..300 {
-            let map = Map::generate(seed);
+            // Every third seed plays at level 2, with more elites.
+            let level = if seed % 3 == 0 { CROWDED } else { 0 };
             let mut rng = mineswept_core::GameRng::new(seed);
-            let mut run = Run::new(seed);
+            let mut run = Run::with_setup(seed, crate::RunSetup::DEFAULT.at_level(level));
+            let map = run.map.clone();
             // Odd seeds see the map through Spyglass and Compass.
             if seed % 2 == 1 {
                 run.relics = vec![Relic::Spyglass, Relic::Compass];
@@ -554,12 +577,12 @@ mod tests {
     fn a_known_shop_is_no_elite_and_crowds_its_neighbours() {
         let mut shops = [ShopSeen::default(); FLOOR_COUNT];
         let none = [None; FLOOR_COUNT];
-        let blind = chances(&[], &shops, none, 0);
+        let blind = chances(&[], &shops, none, 0, 0);
         shops[1] = ShopSeen {
             sight: 0b11111,
             at: Some(2),
         };
-        let seen = chances(&[], &shops, none, 0);
+        let seen = chances(&[], &shops, none, 0, 0);
         assert_eq!(seen[2], 0.0);
         assert!(
             seen[1] > blind[1] && seen[3] > blind[3],
@@ -567,7 +590,7 @@ mod tests {
         );
         // A shop in sight elsewhere makes column 2 unknown again.
         shops[1].at = Some(0);
-        assert!(chances(&[], &shops, none, 0)[2] > 0.0);
+        assert!(chances(&[], &shops, none, 0, 0)[2] > 0.0);
     }
 
     #[test]
@@ -592,7 +615,7 @@ mod tests {
 
     #[test]
     fn last_floor_has_none() {
-        let run = walked(4, &[2, 2, 2, 2, 2]);
+        let run = walked(4, 0, &[2, 2, 2, 2, 2]);
         assert_eq!(run.view().map().current().floor, FLOOR_COUNT - 1);
         assert_eq!(elite_chances(run.view().map()), Vec::<f64>::new());
     }
@@ -606,9 +629,16 @@ mod tests {
         };
         // Rooms entered on floors with an encounter: encounters, and not.
         let (mut found, mut missed) = (0, 0);
-        for seed in 0..40 {
-            let map = Map::generate(seed);
-            for columns in paths {
+        // Level 2 has more layouts per floor, so counting deep paths is
+        // slow: it checks the paths up to floor 3.
+        let levels = (0..40)
+            .map(|seed| (seed, 0))
+            .chain((0..20).map(|seed| (seed, CROWDED)));
+        for (seed, level) in levels {
+            let map = Map::generate_with(seed, EncounterTables::DEFAULT, EventPool::FULL, level);
+            let extra = extra_elites(level);
+            let depth = if level == 0 { usize::MAX } else { 2 };
+            for columns in paths.iter().filter(|columns| columns.len() <= depth) {
                 for (floor, &column) in columns.iter().enumerate() {
                     match map.kind(MapPos::new(floor + 1, column)) {
                         RoomKind::Encounter(_) => found += 1,
@@ -620,15 +650,16 @@ mod tests {
                     (vec![], PLAIN),
                     (vec![Relic::Spyglass, Relic::Compass], with_relics),
                 ] {
-                    let mut run = walked(seed, columns);
+                    let mut run = walked(seed, level, columns);
                     run.relics = relics;
+                    assert_eq!(run.map, map);
                     let path: Vec<MapPos> = run.path.clone();
                     let exact = elite_chances(run.view().map());
-                    let reference = counted(&map, &path, rules);
+                    let reference = counted(&map, &path, rules, extra);
                     for (a, b) in exact.iter().zip(&reference) {
                         assert!(
                             (a - b).abs() < 1e-12,
-                            "seed {seed} {columns:?} {rules:?}: {exact:?} vs {reference:?}"
+                            "seed {seed} level {level} {columns:?} {rules:?}: {exact:?} vs {reference:?}"
                         );
                     }
                 }

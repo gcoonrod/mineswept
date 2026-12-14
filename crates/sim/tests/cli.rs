@@ -489,3 +489,60 @@ fn progress_rejects_bad_arguments() {
         assert_eq!(sim(args).status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn level_runs() {
+    let args = ["runs", "--runs", "50", "--seed", "1"];
+    let plain = sim(&args);
+    let level_0 = sim(&[&args[..], &["--level", "0"]].concat());
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(stdout(&plain), stdout(&level_0));
+    let level_4 = sim(&[&args[..], &["--level", "4"]].concat());
+    assert_eq!(level_4.status.code(), Some(0), "{}", stderr(&level_4));
+    let header = stdout(&level_4).lines().next().unwrap().to_owned();
+    assert!(header.contains(", level 4,"), "{header}");
+    let won = |text: &str| -> u32 {
+        let line = text.lines().find(|l| l.starts_with("won ")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    assert!(
+        won(&stdout(&level_4)) < won(&stdout(&plain)),
+        "{}\n{}",
+        stdout(&plain),
+        stdout(&level_4)
+    );
+}
+
+#[test]
+fn level_above_the_ladder() {
+    for level in ["6", "-1", "one"] {
+        let output = sim(&["runs", "--runs", "5", "--level", level]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{level}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn profile_at_a_locked_level() {
+    let path = temp_file("locked.profile");
+    let output = sim(&[
+        "runs",
+        "--runs",
+        "5",
+        "--level",
+        "1",
+        "--profile",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("hasn't opened level 1"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!path.exists());
+}

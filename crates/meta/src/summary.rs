@@ -39,18 +39,17 @@ impl RunSummary {
     /// [`Tally`].
     #[must_use]
     pub fn from_events<'a>(level: u8, events: impl IntoIterator<Item = &'a RunEvent>) -> Self {
-        Self::from_events_with(level, RunSetup::DEFAULT, events)
+        Self::from_events_with(RunSetup::DEFAULT.at_level(level), events)
     }
 
-    /// The summary of a run played at `level` from `setup`, whose events, in
-    /// order, are `events`.
+    /// The summary of a run played from `setup`, at its ladder level, whose
+    /// events, in order, are `events`.
     #[must_use]
     pub fn from_events_with<'a>(
-        level: u8,
         setup: RunSetup,
         events: impl IntoIterator<Item = &'a RunEvent>,
     ) -> Self {
-        let mut tally = Tally::with_setup(level, setup);
+        let mut tally = Tally::with_setup(setup);
         for event in events {
             tally.observe(event);
         }
@@ -71,17 +70,17 @@ impl Tally {
     /// any event.
     #[must_use]
     pub const fn new(level: u8) -> Self {
-        Self::with_setup(level, RunSetup::DEFAULT)
+        Self::with_setup(RunSetup::DEFAULT.at_level(level))
     }
 
-    /// A tally for a run played at `level` from `setup`, before any event:
-    /// abandoned on floor 1, with nothing cleared, holding the loadout's
-    /// gold and relic.
+    /// A tally for a run played from `setup`, at its ladder level, before
+    /// any event: abandoned on floor 1, with nothing cleared, holding the
+    /// loadout's gold and relic.
     #[must_use]
-    pub const fn with_setup(level: u8, setup: RunSetup) -> Self {
+    pub const fn with_setup(setup: RunSetup) -> Self {
         Self {
             summary: RunSummary {
-                level,
+                level: setup.level,
                 ending: Ending::Abandoned,
                 floor: 1,
                 elites: 0,
@@ -329,10 +328,10 @@ mod tests {
                 total: 45,
             },
         ];
-        let summary = RunSummary::from_events_with(0, scout, &events);
+        let summary = RunSummary::from_events_with(scout, &events);
         assert_eq!((summary.relics, summary.gold), (3, 45));
 
-        let hoarder = Tally::with_setup(1, RunSetup::with_loadout(Loadout::Hoarder));
+        let hoarder = Tally::with_setup(RunSetup::with_loadout(Loadout::Hoarder).at_level(1));
         assert_eq!(
             (hoarder.summary().relics, hoarder.summary().gold),
             (0, mineswept_run::HOARDER_GOLD)
@@ -347,7 +346,7 @@ mod tests {
             let setup = RunSetup::with_loadout(loadout);
             for seed in 0..20 {
                 let (run, events) = careless_run(seed, setup);
-                let summary = RunSummary::from_events_with(0, setup, &events);
+                let summary = RunSummary::from_events_with(setup, &events);
                 let view = run.view();
                 assert_eq!(
                     usize::from(summary.relics),
@@ -360,6 +359,16 @@ mod tests {
             }
         }
         assert!(taken > 0 && gold > 0, "careless runs take relics and gold");
+    }
+
+    #[test]
+    fn summary_at_a_level() {
+        let setup = RunSetup::DEFAULT.at_level(2);
+        let (run, events) = careless_run(5, setup);
+        let summary = RunSummary::from_events_with(setup, &events);
+        assert_eq!(summary.level, 2);
+        assert_eq!(summary.gold, run.view().gold());
+        assert_eq!(Tally::new(3).summary().level, 3);
     }
 
     #[test]

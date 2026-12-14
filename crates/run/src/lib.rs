@@ -42,9 +42,11 @@
 //! A run is created from a seed and a setup ([`RunSetup`], see [`setup`]):
 //! a relic pool and an event pool, which limit what its offers, shops,
 //! events and puzzles may draw and what events its map may place, and a
-//! loadout ([`Loadout`]), what it starts with. A pool only filters draws,
-//! so the default setup (every relic, every event, the Standard loadout)
-//! is the game as it was before setups: [`Run::new`] uses it.
+//! loadout ([`Loadout`]), what it starts with, and a ladder level (see
+//! [`ladder`]), which makes the run harder level by level. A pool only
+//! filters draws, so the default setup (every relic, every event, the
+//! Standard loadout, level 0) is the game as it was before setups:
+//! [`Run::new`] uses it.
 //!
 //! Like a board, a run is driven by actions and answers with events, and is
 //! fully reproducible from its seed, its setup and the actions played
@@ -84,6 +86,7 @@ use mineswept_core::{
 
 mod chances;
 pub mod encounters;
+pub mod ladder;
 mod map;
 pub mod puzzles;
 pub mod relics;
@@ -93,13 +96,15 @@ mod tests;
 
 pub use chances::elite_chances;
 pub use encounters::{Cost, Encounter, EncounterOption, Event, Gain};
+pub use ladder::{MAX_LEVEL, floor_config};
 pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_shop, room_config};
 use puzzles::Puzzle;
 pub use puzzles::{PuzzleAnswer, PuzzleView};
 pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
 pub use setup::{EventPool, HOARDER_GOLD, Loadout, RelicPool, RunSetup};
 
-/// Health at the start of a run.
+/// Health at the start of a run below ladder level [`ladder::FRAIL`],
+/// which lowers it.
 pub const STARTING_HEALTH: u8 = BASE_MAX_HEALTH;
 
 /// Hint charges a new shop stocks.
@@ -120,7 +125,8 @@ pub const SHOP_SIGHT_FLOORS: usize = 2;
 /// How many columns either side of a room entered the player sees shops.
 pub const SHOP_SIGHT_COLUMNS: usize = 2;
 
-/// Hint charges at the start of a run with the Standard loadout: each
+/// Hint charges at the start of a run with the Standard loadout below
+/// [`ladder::NO_HINTS`]: each
 /// [`RunAction::Hint`] spends one.
 pub const STARTING_HINTS: u8 = 2;
 
@@ -177,7 +183,7 @@ impl ShopItem {
     /// Every item, in the order shops list them.
     pub const ALL: [Self; 3] = [Self::Hint, Self::Heal, Self::Relic];
 
-    /// Its price in gold.
+    /// Its price in gold at ladder level 0: see [`ShopItem::price_at`].
     #[must_use]
     pub const fn price(self) -> u32 {
         match self {
@@ -185,6 +191,13 @@ impl ShopItem {
             Self::Heal => HEAL_PRICE,
             Self::Relic => RELIC_PRICE,
         }
+    }
+
+    /// Its price in gold at ladder `level`: higher from
+    /// [`ladder::PRICEY`] up.
+    #[must_use]
+    pub const fn price_at(self, level: u8) -> u32 {
+        ladder::price(self, level)
     }
 }
 
@@ -517,18 +530,23 @@ impl Run {
     /// start, as if taken, whatever the relic pool holds.
     #[must_use]
     pub fn with_setup(seed: u64, setup: RunSetup) -> Self {
-        let map = Map::generate_with(seed, map::EncounterTables::DEFAULT, setup.events);
+        let map = Map::generate_with(
+            seed,
+            map::EncounterTables::DEFAULT,
+            setup.events,
+            setup.level,
+        );
         let start = MapPos::new(0, START_COLUMN);
         let loadout = setup.loadout;
         let mut run = Self {
             seed,
             setup,
-            board: room_board(seed, start, map.kind(start)),
+            board: room_board(seed, start, map.kind(start), setup.level),
             map,
             path: vec![start],
-            health: STARTING_HEALTH,
+            health: relics::max_health(&[], setup.level),
             gold: loadout.gold(),
-            hint_charges: loadout.hint_charges(),
+            hint_charges: ladder::starting_hints(loadout, setup.level),
             shop: None,
             relics: Vec::new(),
             offer: None,
@@ -542,6 +560,11 @@ impl Run {
             run.take_relic(relic);
         }
         run
+    }
+
+    /// The run's maximum health: its level's, raised by Heart.
+    fn max_health(&self) -> u8 {
+        relics::max_health(&self.relics, self.setup.level)
     }
 
     /// The run's seed.
@@ -602,7 +625,7 @@ impl Run {
                 };
                 stock.take(item);
                 let stock = *stock;
-                self.gold -= item.price();
+                self.gold -= item.price_at(self.setup.level);
                 let mut events = vec![RunEvent::Bought {
                     item,
                     gold: self.gold,
@@ -610,7 +633,7 @@ impl Run {
                 }];
                 match item {
                     ShopItem::Hint => self.hint_charges += 1,
-                    ShopItem::Heal => self.health = relics::max_health(&self.relics),
+                    ShopItem::Heal => self.health = self.max_health(),
                     ShopItem::Relic => {
                         if let Some(relic) = stock.relic {
                             events.push(self.take_relic(relic));
@@ -670,10 +693,7 @@ impl Run {
     fn gain(&mut self, gain: Gain, relic: Option<Relic>) -> Option<RunEvent> {
         match gain {
             Gain::Heal(heal) => {
-                self.health = self
-                    .health
-                    .saturating_add(heal)
-                    .min(relics::max_health(&self.relics));
+                self.health = self.health.saturating_add(heal).min(self.max_health());
                 Some(RunEvent::Healed {
                     health: self.health,
                 })
@@ -744,7 +764,7 @@ impl Run {
     /// last floor, that wins the run.
     fn enter(&mut self, room: MapPos) -> Vec<RunEvent> {
         let kind = self.map.kind(room);
-        self.board = room_board(self.seed, room, kind);
+        self.board = room_board(self.seed, room, kind, self.setup.level);
         self.path.push(room);
         self.shop = None;
         self.offer = None;
@@ -813,9 +833,7 @@ impl Run {
             Cost::None | Cost::Gold(_) | Cost::Health(_) | Cost::HintCharge => {}
         }
         match option.gain {
-            Gain::Heal(_) if self.health >= relics::max_health(&self.relics) => {
-                Err(RunRejection::FullHealth)
-            }
+            Gain::Heal(_) if self.health >= self.max_health() => Err(RunRejection::FullHealth),
             Gain::Relic if self.encounter_relic.is_none() => Err(RunRejection::NoRelicLeft),
             _ => Ok(option),
         }
@@ -949,10 +967,10 @@ impl Run {
         if stock.left(item) == 0 {
             return Err(RunRejection::SoldOut);
         }
-        if item == ShopItem::Heal && self.health >= relics::max_health(&self.relics) {
+        if item == ShopItem::Heal && self.health >= self.max_health() {
             return Err(RunRejection::FullHealth);
         }
-        if self.gold < item.price() {
+        if self.gold < item.price_at(self.setup.level) {
             return Err(RunRejection::NotEnoughGold);
         }
         Ok(())
@@ -1000,8 +1018,8 @@ impl Run {
 /// The board of the room at `room`, of `kind`, in a run seeded with `seed`,
 /// if it has one: its kind decides its size, its position its seed. It
 /// survives mine hits, because mines cost health instead.
-fn room_board(seed: u64, room: MapPos, kind: RoomKind) -> Option<Board> {
-    let config = room_config(room.floor, kind)?;
+fn room_board(seed: u64, room: MapPos, kind: RoomKind, level: u8) -> Option<Board> {
+    let config = room_config(room.floor, kind, level)?;
     Some(
         Board::with_mine_hits(config, room_seed(seed, room), MineHits::Survive)
             .expect("the floor table and elite configs hold valid boards"),
@@ -1036,7 +1054,7 @@ impl<'a> RunView<'a> {
     /// The most health the run can have: healing stops there.
     #[must_use]
     pub fn max_health(&self) -> u8 {
-        relics::max_health(&self.run.relics)
+        self.run.max_health()
     }
 
     /// What the run was created from besides its seed.
@@ -1146,6 +1164,13 @@ impl<'a> RunView<'a> {
     pub fn can_buy(&self, item: ShopItem) -> Result<(), RunRejection> {
         self.run.can_buy(item)
     }
+
+    /// The price of `item` in gold in this run: its price at the run's
+    /// ladder level ([`ShopItem::price_at`]).
+    #[must_use]
+    pub const fn price(&self, item: ShopItem) -> u32 {
+        item.price_at(self.run.setup.level)
+    }
 }
 
 /// What the player can see of a map position.
@@ -1185,6 +1210,12 @@ pub struct MapView<'a> {
 }
 
 impl MapView<'_> {
+    /// The run's ladder level, which sets how many elites each floor has.
+    #[must_use]
+    pub const fn level(&self) -> u8 {
+        self.run.setup.level
+    }
+
     /// Rooms on each floor.
     #[must_use]
     pub const fn width(&self) -> usize {
