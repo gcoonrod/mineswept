@@ -13,3 +13,4 @@ mineswept-run = { path = "../run" }
 
 [dev-dependencies]
 mineswept-core = { path = "../core" }
+mineswept-solver = { path = "../solver" }

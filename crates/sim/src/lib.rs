@@ -13,6 +13,7 @@ mod agent;
 mod agents;
 mod batch;
 mod game;
+mod progress;
 pub mod replay;
 mod runs;
 
@@ -22,6 +23,7 @@ pub use batch::{BatchReport, KEPT_LOSSES, run_batch, wilson_interval};
 pub use game::{
     Abandoned, Boards, GameRecord, NoGuessResult, Outcome, action_limit, play, play_boards,
 };
+pub use progress::{ProgressReport, progress};
 pub use replay::{Ending, Replay, record_text};
 pub use runs::{
     CautiousPath, PathKind, PathPolicy, RandomPath, RunAbandoned, RunBatchReport, RunOptions,

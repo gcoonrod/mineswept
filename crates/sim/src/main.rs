@@ -10,8 +10,8 @@ use mineswept_core::BoardConfig;
 use mineswept_run::{EventPool, RelicPool, RunSetup};
 use mineswept_sim::{
     AgentKind, Boards, PathKind, Replay, RunOptions, Skip, board_spec, event_from_name,
-    item_from_name, loadout_from_name, parse_board, play_boards, record_text, relic_from_name,
-    run_batch, run_runs,
+    item_from_name, loadout_from_name, parse_board, play_boards, progress, record_text,
+    relic_from_name, run_batch, run_runs,
 };
 
 const USAGE: &str = "\
@@ -22,14 +22,19 @@ usage:
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
                        [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic] [--profile FILE]
                        [--loadout standard|scout|hoarder] [--relics R,R,...] [--events E,E,...]
+  mineswept-sim progress [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
   replay  play a replay file again and check it ends as recorded
   runs    play N seeded runs (default 1000, base seed 0) and print statistics:
           the agent plays each room, the path policy picks the next room
+  progress play N seeded runs (default 200, base seed 0) from one new profile,
+          each with the content unlocked so far, and print the run that
+          earned each milestone
 
-  --agent defaults to rules, but to solver for runs; --path to cautious
+  --agent defaults to rules, but to solver for runs and progress; --path to
+          cautious
   --board defaults to 9,9,10 (W wide, H high, M mines)
   --no-guess swaps each board, at its first reveal, for one that can be won
              without guessing, searched from the game's seed
@@ -98,6 +103,11 @@ fn run(args: &[String]) -> Result<(), Failure> {
                 "events",
             ],
             &["hints"],
+        )?),
+        "progress" => progress_command(&Flags::parse(
+            rest,
+            &["agent", "path", "runs", "seed"],
+            &[],
         )?),
         "replay" => match rest {
             [file] => replay_command(file),
@@ -251,6 +261,17 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
             .map_err(|error| Failure::Failed(format!("cannot write profile {path}: {error}")))?;
     }
     Ok(())
+}
+
+fn progress_command(flags: &Flags) -> Result<(), Failure> {
+    let agent = flags.agent_or("solver")?;
+    let path = flags.path()?;
+    let runs = flags.number::<u32>("runs")?.unwrap_or(200);
+    if runs == 0 {
+        return Err(Failure::Usage("--runs must be at least 1".into()));
+    }
+    let seed = flags.number::<u64>("seed")?.unwrap_or(0);
+    emit(&progress(agent, path, runs, seed).to_string())
 }
 
 fn play_command(flags: &Flags) -> Result<(), Failure> {

@@ -3,10 +3,17 @@
 //! The first line is `mineswept-profile` and the format version. The four
 //! totals follow, `runs N`, `wins N`, `elites N` and `puzzles N`, each
 //! exactly once, then one `level L runs N wins N best F` line for each level
-//! played at, in increasing order of level. Blank lines and lines starting
-//! with `#` are ignored.
+//! played at, in increasing order of level, then one `milestone NAME` line
+//! for each milestone earned, in the order of [`Milestone::ALL`]. Blank lines
+//! and lines starting with `#` are ignored.
+//!
+//! Version 1 had no milestone lines. It still reads: the profile read has
+//! the milestones that follow from its records (Floor 3, Floor 5, Three
+//! puzzles, Win), and is written back as version 2. In version 2, those
+//! milestones must be present exactly when the records hold them, Two elites
+//! needs 2 elites in total, and Three relics and Hoard need a run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
@@ -14,9 +21,11 @@ use std::str::FromStr;
 use mineswept_run::FLOOR_COUNT;
 
 use crate::profile::{LevelRecord, Profile};
+use crate::unlocks::{ELITES_IN_A_RUN, FLOOR_MILESTONES, Milestone, PUZZLES_SOLVED};
 
-/// The profile format version this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 1;
+/// The profile format version this crate writes. It reads this version and
+/// every earlier one.
+pub const FORMAT_VERSION: u32 = 2;
 
 const MAGIC: &str = "mineswept-profile";
 
@@ -55,6 +64,10 @@ pub enum ProfileErrorKind {
     Repeated,
     /// A level comes after a higher one.
     LevelOrder,
+    /// A `milestone` line names no milestone.
+    UnknownMilestone(String),
+    /// A milestone comes after a later one.
+    MilestoneOrder,
     /// Records disagree with each other: this says how.
     Inconsistent(&'static str),
 }
@@ -93,6 +106,8 @@ impl fmt::Display for ProfileErrorKind {
             Self::Missing(total) => write!(f, "missing `{total}`"),
             Self::Repeated => f.write_str("repeated line"),
             Self::LevelOrder => f.write_str("levels out of order"),
+            Self::UnknownMilestone(name) => write!(f, "unknown milestone `{name}`"),
+            Self::MilestoneOrder => f.write_str("milestones out of order"),
             Self::Inconsistent(how) => write!(f, "records disagree: {how}"),
         }
     }
@@ -137,6 +152,88 @@ fn level_line(words: &[&str], line: usize) -> Result<(u8, LevelRecord), ProfileE
     Ok((number(level, line)?, record))
 }
 
+/// Reads a `milestone NAME` line's words after `milestone` into
+/// `milestones`, which must not hold it or a later one.
+fn milestone_line(
+    words: &[&str],
+    line: usize,
+    milestones: &mut BTreeSet<Milestone>,
+) -> Result<(), ProfileError> {
+    let [name] = words else {
+        return Err(ProfileError::at(line, ProfileErrorKind::Malformed));
+    };
+    let milestone = Milestone::from_name(name).ok_or_else(|| {
+        ProfileError::at(line, ProfileErrorKind::UnknownMilestone((*name).to_owned()))
+    })?;
+    match milestones.last() {
+        Some(&last) if last == milestone => Err(ProfileError::at(line, ProfileErrorKind::Repeated)),
+        Some(&last) if last > milestone => {
+            Err(ProfileError::at(line, ProfileErrorKind::MilestoneOrder))
+        }
+        _ => {
+            milestones.insert(milestone);
+            Ok(())
+        }
+    }
+}
+
+/// The milestones that the records alone decide: each is earned exactly
+/// when the records hold it.
+fn derived(levels: &BTreeMap<u8, LevelRecord>, wins: u64, puzzles: u64) -> BTreeSet<Milestone> {
+    let best = levels
+        .values()
+        .map(|level| level.best_floor)
+        .max()
+        .unwrap_or(0);
+    [
+        (Milestone::Floor3, best >= FLOOR_MILESTONES[0]),
+        (Milestone::Floor5, best >= FLOOR_MILESTONES[1]),
+        (Milestone::ThreePuzzles, puzzles >= PUZZLES_SOLVED),
+        (Milestone::Win, wins > 0),
+    ]
+    .into_iter()
+    .filter_map(|(milestone, held)| held.then_some(milestone))
+    .collect()
+}
+
+/// How a milestone disagrees with the records.
+const fn disagrees(milestone: Milestone) -> &'static str {
+    match milestone {
+        Milestone::Floor3 => "the Floor 3 milestone disagrees with the records",
+        Milestone::Floor5 => "the Floor 5 milestone disagrees with the records",
+        Milestone::TwoElites => "the Two elites milestone disagrees with the records",
+        Milestone::ThreePuzzles => "the Three puzzles milestone disagrees with the records",
+        Milestone::ThreeRelics => "the Three relics milestone disagrees with the records",
+        Milestone::Hoard => "the Hoard milestone disagrees with the records",
+        Milestone::Win => "the Win milestone disagrees with the records",
+    }
+}
+
+/// Checks version 2 milestones against the records.
+fn check_milestones(
+    milestones: &BTreeSet<Milestone>,
+    derived: &BTreeSet<Milestone>,
+    runs: u64,
+    elites: u64,
+) -> Result<(), ProfileError> {
+    for milestone in Milestone::ALL {
+        let present = milestones.contains(&milestone);
+        let agrees = match milestone {
+            Milestone::Floor3 | Milestone::Floor5 | Milestone::ThreePuzzles | Milestone::Win => {
+                present == derived.contains(&milestone)
+            }
+            Milestone::TwoElites => !present || elites >= u64::from(ELITES_IN_A_RUN),
+            Milestone::ThreeRelics | Milestone::Hoard => !present || runs >= 1,
+        };
+        if !agrees {
+            return Err(ProfileError::whole(ProfileErrorKind::Inconsistent(
+                disagrees(milestone),
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Profile {
     /// The profile as saved text, in the current format version. Equal
     /// profiles give equal text.
@@ -154,6 +251,9 @@ impl Profile {
                 record.runs, record.wins, record.best_floor
             );
         }
+        for milestone in &self.milestones {
+            let _ = writeln!(text, "milestone {}", milestone.name());
+        }
         text
     }
 
@@ -164,7 +264,8 @@ impl Profile {
     /// A [`ProfileError`] naming the line at fault, if any, when the text
     /// isn't a profile, was saved by a newer version, has an unknown key, a
     /// malformed line or number, a missing or repeated total, a repeated or
-    /// out-of-order level, or records that disagree.
+    /// out-of-order level, an unknown, repeated or out-of-order milestone,
+    /// or records that disagree.
     pub fn from_text(text: &str) -> Result<Self, ProfileError> {
         let mut lines = text
             .lines()
@@ -189,6 +290,7 @@ impl Profile {
 
         let mut totals: [Option<u64>; 4] = [None; 4];
         let mut levels = BTreeMap::new();
+        let mut milestones = BTreeSet::new();
         for (line, text) in lines {
             let words: Vec<&str> = text.split_whitespace().collect();
             let Some((key, rest)) = words.split_first() else {
@@ -205,6 +307,10 @@ impl Profile {
                     }
                     _ => levels.insert(level, record),
                 };
+                continue;
+            }
+            if *key == "milestone" && version >= 2 {
+                milestone_line(rest, line, &mut milestones)?;
                 continue;
             }
             let Some(index) = TOTALS.iter().position(|total| total == key) else {
@@ -239,12 +345,19 @@ impl Profile {
         if sum(|level| level.runs) != Some(runs) || sum(|level| level.wins) != Some(wins) {
             return inconsistent("the totals differ from the levels");
         }
+        let derived = derived(&levels, wins, puzzles);
+        if version == 1 {
+            milestones = derived;
+        } else {
+            check_milestones(&milestones, &derived, runs, elites)?;
+        }
         Ok(Self {
             runs,
             wins,
             elites,
             puzzles,
             levels,
+            milestones,
         })
     }
 }
@@ -260,7 +373,11 @@ mod tests {
         Profile::from_text(text).expect_err("should not read")
     }
 
-    const VALID: &str = "mineswept-profile 1\nruns 12\nwins 3\nelites 15\npuzzles 7\nlevel 0 runs 12 wins 3 best 6\n";
+    const VALID: &str = "mineswept-profile 2\nruns 12\nwins 3\nelites 15\npuzzles 7\nlevel 0 runs 12 wins 3 best 6\nmilestone floor-3\nmilestone floor-5\nmilestone three-puzzles\nmilestone win\n";
+
+    /// A version 1 profile: 1 win, 2 puzzles, best floor 6.
+    const VERSION_1: &str =
+        "mineswept-profile 1\nruns 4\nwins 1\nelites 3\npuzzles 2\nlevel 0 runs 4 wins 1 best 6\n";
 
     #[test]
     fn written_profile() {
@@ -277,6 +394,12 @@ mod tests {
                     best_floor: 6,
                 },
             )]),
+            milestones: BTreeSet::from([
+                Milestone::Floor3,
+                Milestone::Floor5,
+                Milestone::ThreePuzzles,
+                Milestone::Win,
+            ]),
         };
         assert_eq!(profile.to_text(), VALID);
         assert_eq!(Profile::from_text(VALID), Ok(profile));
@@ -286,7 +409,7 @@ mod tests {
     fn new_profile_written() {
         assert_eq!(
             Profile::new().to_text(),
-            "mineswept-profile 1\nruns 0\nwins 0\nelites 0\npuzzles 0\n"
+            "mineswept-profile 2\nruns 0\nwins 0\nelites 0\npuzzles 0\n"
         );
         assert_eq!(
             Profile::from_text(&Profile::new().to_text()),
@@ -307,22 +430,158 @@ mod tests {
                 floor: u8::try_from(rng.below(6) + 1).unwrap(),
                 elites: u32::try_from(rng.below(4)).unwrap(),
                 puzzles: u32::try_from(rng.below(3)).unwrap(),
+                relics: u8::try_from(rng.below(4)).unwrap(),
+                gold: u32::try_from(rng.below(130)).unwrap(),
             });
             let text = profile.to_text();
             assert_eq!(Profile::from_text(&text).as_ref(), Ok(&profile), "{text}");
         }
         assert_eq!(profile.levels.len(), 4);
+        assert_eq!(profile.milestones.len(), Milestone::ALL.len());
+    }
+
+    #[test]
+    fn round_trips_along_the_way() {
+        // Fewer, poorer runs, so profiles pass through partial milestones.
+        for seed in 0..50 {
+            let mut rng = GameRng::new(seed);
+            let mut profile = Profile::new();
+            for _ in 0..8 {
+                profile.record(&RunSummary {
+                    level: 0,
+                    ending: [Ending::Won, Ending::Lost, Ending::Abandoned]
+                        [usize::try_from(rng.below(3)).unwrap()],
+                    floor: u8::try_from(rng.below(6) + 1).unwrap(),
+                    elites: u32::try_from(rng.below(3)).unwrap(),
+                    puzzles: u32::try_from(rng.below(2)).unwrap(),
+                    relics: u8::try_from(rng.below(4)).unwrap(),
+                    gold: u32::try_from(rng.below(120)).unwrap(),
+                });
+                let text = profile.to_text();
+                assert_eq!(Profile::from_text(&text).as_ref(), Ok(&profile), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn milestones_written() {
+        let mut profile = Profile::new();
+        profile.record(&RunSummary {
+            level: 0,
+            ending: Ending::Won,
+            floor: 3,
+            elites: 0,
+            puzzles: 0,
+            relics: 0,
+            gold: 0,
+        });
+        let text = profile.to_text();
+        assert!(
+            text.ends_with("milestone floor-3\nmilestone win\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn unknown_milestone() {
+        let error = read_err(&format!("{VALID}milestone dragon\n"));
+        assert_eq!(
+            error,
+            ProfileError::at(11, ProfileErrorKind::UnknownMilestone("dragon".into()))
+        );
+        assert_eq!(error.to_string(), "line 11: unknown milestone `dragon`");
+        assert_eq!(
+            read_err(&VALID.replace("milestone win", "milestone win now")),
+            ProfileError::at(10, ProfileErrorKind::Malformed)
+        );
+    }
+
+    #[test]
+    fn milestones_repeated_or_out_of_order() {
+        assert_eq!(
+            read_err(&VALID.replace("milestone win\n", "milestone win\nmilestone win\n")),
+            ProfileError::at(11, ProfileErrorKind::Repeated)
+        );
+        assert_eq!(
+            read_err(&VALID.replace(
+                "milestone floor-3\nmilestone floor-5",
+                "milestone floor-5\nmilestone floor-3"
+            )),
+            ProfileError::at(8, ProfileErrorKind::MilestoneOrder)
+        );
+    }
+
+    #[test]
+    fn milestone_without_its_record() {
+        let text = "mineswept-profile 2\nruns 1\nwins 0\nelites 0\npuzzles 0\nlevel 0 runs 1 wins 0 best 1\nmilestone win\n";
+        let error = read_err(text);
+        assert_eq!(
+            error.kind,
+            ProfileErrorKind::Inconsistent("the Win milestone disagrees with the records")
+        );
+        assert_eq!(error.line, None);
+    }
+
+    #[test]
+    fn missing_milestone() {
+        let text = "mineswept-profile 2\nruns 1\nwins 0\nelites 0\npuzzles 0\nlevel 0 runs 1 wins 0 best 4\n";
+        assert_eq!(
+            read_err(text).kind,
+            ProfileErrorKind::Inconsistent("the Floor 3 milestone disagrees with the records")
+        );
+        assert!(Profile::from_text(&format!("{text}milestone floor-3\n")).is_ok());
+    }
+
+    #[test]
+    fn milestones_needing_runs_or_elites() {
+        let one_elite = VALID.replace("elites 15", "elites 1").replace(
+            "milestone three-puzzles",
+            "milestone two-elites\nmilestone three-puzzles",
+        );
+        assert_eq!(
+            read_err(&one_elite).kind,
+            ProfileErrorKind::Inconsistent("the Two elites milestone disagrees with the records")
+        );
+        assert!(Profile::from_text(&one_elite.replace("elites 1\n", "elites 2\n")).is_ok());
+        let empty = "mineswept-profile 2\nruns 0\nwins 0\nelites 0\npuzzles 0\n";
+        for (name, how) in [
+            (
+                "three-relics",
+                "the Three relics milestone disagrees with the records",
+            ),
+            ("hoard", "the Hoard milestone disagrees with the records"),
+        ] {
+            assert_eq!(
+                read_err(&format!("{empty}milestone {name}\n")).kind,
+                ProfileErrorKind::Inconsistent(how)
+            );
+        }
+    }
+
+    #[test]
+    fn version_1_profile() {
+        let profile = Profile::from_text(VERSION_1).expect("reads");
+        assert_eq!(
+            profile.milestones,
+            BTreeSet::from([Milestone::Floor3, Milestone::Floor5, Milestone::Win])
+        );
+        assert!(profile.to_text().starts_with("mineswept-profile 2\n"));
+        assert_eq!(Profile::from_text(&profile.to_text()), Ok(profile));
+        assert_eq!(
+            read_err(&format!("{VERSION_1}milestone win\n")),
+            ProfileError::at(7, ProfileErrorKind::UnknownKey("milestone".into()))
+        );
     }
 
     #[test]
     fn newer_version() {
-        let error = read_err("mineswept-profile 2\nruns 0\n");
+        let error = read_err("mineswept-profile 3\nruns 0\n");
         assert_eq!(
             error,
-            ProfileError::at(1, ProfileErrorKind::NewerVersion(2))
+            ProfileError::at(1, ProfileErrorKind::NewerVersion(3))
         );
         assert!(error.is_newer_version());
-        assert!(error.to_string().contains("format 2"), "{error}");
+        assert!(error.to_string().contains("format 3"), "{error}");
     }
 
     #[test]

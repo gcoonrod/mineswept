@@ -32,7 +32,7 @@ crates/
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
   run/              mineswept-run: a seeded run across a fogged dungeon map, with health
-  meta/             mineswept-meta: the player profile kept across runs, and its save format
+  meta/             mineswept-meta: the player profile kept across runs, its milestones and unlocks, and its save format
   sim/              mineswept-sim: headless play of boards and runs by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
@@ -232,6 +232,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
 | `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE] [--loadout L] [--relics R,...] [--events E,...]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `progress [--agent A] [--path P] [--runs N] [--seed S]` | plays N runs (default 200) from base seed S (default 0) with one new profile, each from the content unlocked so far, and prints the run that earned each milestone: see [Progress](#progress) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -351,8 +352,8 @@ always gets right. Puzzle moves count as neither guesses nor mine hits.
 `--buy-first` names an
 item it buys before any other whenever it can. `--skip-buy` names items it
 never buys, to measure what each purchase is worth. `--profile FILE` records
-every run in a new [profile](#profile) and writes it to FILE after the batch;
-the statistics printed are the same. `--loadout standard|scout|hoarder`,
+every run in a new [profile](#profile), summarised from the batch's setup,
+and writes it to FILE after the batch; the statistics printed are the same. `--loadout standard|scout|hoarder`,
 `--relics` and `--events` (comma-separated names, such as
 `heart,purse,satchel,charm` and `herbalist,prospector,tinker`) set every
 run's [setup](#runs); the header names any part that isn't the default, and
@@ -477,6 +478,37 @@ targets above, with the `solver`'s cautious paths winning at least 20 points
 more than random ones (`economy`). The `economy` targets must hold on base
 seeds 0, 1 and 2, each on its own. Last, Scout and Hoarder each win within 5 points of
 Standard (`loadouts_balanced`, see [Runs](#runs)).
+
+
+### Progress
+
+`progress` plays one new [profile](#profile) through a sequence of runs. Each
+run uses the profile's Standard setup as it stands after the runs before it,
+so the pools grow as milestones unlock content, and each run is recorded
+before the next. It prints the run, counted from 1, that earned each
+milestone, then the wins and the final pools.
+
+```
+cargo run --release -p mineswept-sim -- progress
+cargo run --release -p mineswept-sim -- progress --agent fallible
+```
+
+From base seed 0 with cautious paths and no hints:
+
+| Milestone | `solver` | `fallible` |
+|---|---|---|
+| Floor 3 | run 1 | run 1 |
+| Floor 5 | run 1 | run 4 |
+| Two elites | run 28 | not earned |
+| Three puzzles | run 15 | run 25 |
+| Three relics | run 115 | not earned |
+| Hoard | run 21 | run 21 |
+| Win | run 1 | not earned |
+
+The target, checked by the ignored release test `progression`, is that the
+`solver` earns every milestone within 200 runs. Three relics comes last:
+the cautious solver avoids elites, which offer relics, and buys few. The
+`fallible` agent never wins without hints, so it earns four in 200 runs.
 
 ## Runs
 
@@ -636,27 +668,63 @@ won, lost or abandoned, the deepest floor reached, and the elites cleared
 and puzzles solved. A profile adds summaries up into records: runs played and
 won, elites cleared and puzzles solved in total, and runs, wins and the best
 floor for each ladder level. An abandoned run counts as played, not won.
-Ladder levels, unlocks and loadouts are v0.6 work still to come; until then
+A summary also holds the relics owned and gold held at the end, the
+loadout's included. Ladder levels are v0.6 work still to come; until then
 every run is level 0, and the game doesn't save a profile yet. The simulator
 can write one (`runs --profile FILE`).
+
+**Milestones and unlocks.** A new profile has the fresh content: the relics
+Heart, Purse, Satchel and Charm, the events Herbalist, Prospector and
+Tinker, and the Standard loadout. Recording a run earns, once and for good,
+each milestone it meets, at any level and with any loadout, and each
+milestone unlocks content (`mineswept_meta::Milestone`):
+
+| Milestone | Met by | Unlocks |
+|---|---|---|
+| Floor 3 | a run reaching floor 3 | Spyglass |
+| Floor 5 | a run reaching floor 5 | Compass and the Scout loadout |
+| Two elites | a run clearing 2 elite boards | Detector |
+| Three puzzles | 3 puzzles solved over all runs | Sapper |
+| Three relics | a run ending with 3 relics | Shrine |
+| Hoard | a won or lost run ending with 100 gold or more | Idol and the Hoarder loadout |
+| Win | a won run | Lantern |
+
+`Profile::setup(loadout)` gives the [run setup](#runs) a profile allows: its
+unlocked pools with that loadout, or an error if the loadout is locked. With
+every milestone, the Standard setup is the default setup. Unlocking adds
+variety, not power: with the `solver` and cautious paths over 2,000 runs,
+the fresh pools win 54.7% against 51.1% with every relic and event, and the
+`fallible` agent with hints wins 8.0% against 8.5%. See [Progress](#progress)
+for how soon each milestone comes.
 
 A profile is saved as versioned text, one record per line:
 
 ```
-mineswept-profile 1
+mineswept-profile 2
 runs 1000
 wins 510
 elites 124
 puzzles 146
 level 0 runs 1000 wins 510 best 6
+milestone floor-3
+milestone floor-5
+milestone two-elites
+milestone three-puzzles
+milestone three-relics
+milestone hoard
+milestone win
 ```
 
 Blank lines and lines starting with `#` are ignored. Reading is strict: an
-unknown key, a malformed or repeated line, or records that disagree (more
-wins than runs, totals that differ from the levels, a best floor outside 1–6)
-is an error naming the line. A file from a newer format version is reported
-as such, so it can be kept rather than overwritten. Each later format version
-will still read the older ones.
+unknown key or milestone, a malformed, repeated or out-of-order line, or
+records that disagree (more wins than runs, totals that differ from the
+levels, a best floor outside 1–6) is an error naming the line. Milestones
+must agree with the records: Floor 3, Floor 5, Three puzzles and Win are
+present exactly when the records show them, Two elites needs 2 elites in
+total, and Three relics and Hoard need a run. A file from a newer format
+version is reported as such, so it can be kept rather than overwritten.
+Version 1 files, which have no milestone lines, still read, with the
+milestones their records show, and are written back as version 2.
 
 ## Web build
 

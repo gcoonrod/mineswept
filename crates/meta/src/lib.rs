@@ -2,20 +2,29 @@
 //!
 //! A run's events are folded by a [`Tally`] into a [`RunSummary`]: the
 //! ladder level it was played at, how it ended, the deepest floor reached,
-//! and the elites cleared and puzzles solved on the way. A [`Profile`] adds
-//! summaries up into records: totals over every run, and runs, wins and the
-//! best floor for each ladder level.
+//! the elites cleared and puzzles solved on the way, and the relics and gold
+//! held at the end. A [`Profile`] adds summaries up into records: totals
+//! over every run, and runs, wins and the best floor for each ladder level.
+//!
+//! Recording a run also earns [`Milestone`]s, which unlock content for good.
+//! A new profile has only the fresh content ([`FRESH_RELICS`],
+//! [`FRESH_EVENTS`] and the Standard loadout); [`Profile::setup`] gives the
+//! run setup the profile allows.
 //!
 //! A profile is saved as a short, versioned text file
 //! ([`Profile::to_text`], [`Profile::from_text`]):
 //!
 //! ```text
-//! mineswept-profile 1
+//! mineswept-profile 2
 //! runs 12
 //! wins 3
 //! elites 15
 //! puzzles 7
 //! level 0 runs 12 wins 3 best 6
+//! milestone floor-3
+//! milestone floor-5
+//! milestone three-puzzles
+//! milestone win
 //! ```
 //!
 //! Reading is strict: a damaged file is reported with its line, never read
@@ -29,7 +38,12 @@
 mod format;
 mod profile;
 mod summary;
+mod unlocks;
 
 pub use format::{FORMAT_VERSION, ProfileError, ProfileErrorKind};
-pub use profile::{LevelRecord, Profile};
+pub use profile::{LevelRecord, LockedLoadout, Profile};
 pub use summary::{Ending, RunSummary, Tally};
+pub use unlocks::{
+    ELITES_IN_A_RUN, FLOOR_MILESTONES, FRESH_EVENTS, FRESH_RELICS, HOARD_GOLD, Milestone,
+    PUZZLES_SOLVED, RELICS_IN_A_RUN, Unlock,
+};
