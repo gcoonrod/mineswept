@@ -7,9 +7,11 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use mineswept_core::BoardConfig;
+use mineswept_run::{EventPool, RelicPool, RunSetup};
 use mineswept_sim::{
-    AgentKind, Boards, PathKind, Replay, RunOptions, Skip, board_spec, item_from_name, parse_board,
-    play_boards, record_text, run_batch, run_runs,
+    AgentKind, Boards, PathKind, Replay, RunOptions, Skip, board_spec, event_from_name,
+    item_from_name, loadout_from_name, parse_board, play_boards, record_text, relic_from_name,
+    run_batch, run_runs,
 };
 
 const USAGE: &str = "\
@@ -19,6 +21,7 @@ usage:
   mineswept-sim replay FILE
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
                        [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic] [--profile FILE]
+                       [--loadout standard|scout|hoarder] [--relics R,R,...] [--events E,E,...]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
@@ -35,7 +38,12 @@ usage:
   --skip-buy in runs, never buys these shop items (comma-separated)
   --buy-first in runs, buys this shop item before any other whenever it can
   --profile  in runs, records every run in a new player profile and writes
-             it to FILE after the batch, replacing any file there";
+             it to FILE after the batch, replacing any file there
+  --loadout  in runs, what each run starts with (default standard)
+  --relics   in runs, the only relics runs may draw (comma-separated, e.g.
+             heart,purse,satchel,charm; default every relic)
+  --events   in runs, the only events maps may place (comma-separated, e.g.
+             herbalist,prospector,tinker; default every event)";
 
 /// Why the command failed.
 enum Failure {
@@ -85,6 +93,9 @@ fn run(args: &[String]) -> Result<(), Failure> {
                 "skip-buy",
                 "buy-first",
                 "profile",
+                "loadout",
+                "relics",
+                "events",
             ],
             &["hints"],
         )?),
@@ -155,6 +166,34 @@ impl Flags {
         parse_board(self.get("board").unwrap_or("9,9,10")).map_err(Failure::Usage)
     }
 
+    /// The run setup from `--loadout`, `--relics` and `--events`.
+    fn setup(&self) -> Result<RunSetup, Failure> {
+        let mut setup = RunSetup::DEFAULT;
+        if let Some(name) = self.get("loadout") {
+            setup.loadout = loadout_from_name(name)
+                .ok_or_else(|| Failure::Usage(format!("unknown loadout {name:?}")))?;
+        }
+        if let Some(list) = self.get("relics") {
+            setup.relics = list
+                .split(',')
+                .map(|name| {
+                    relic_from_name(name)
+                        .ok_or_else(|| Failure::Usage(format!("unknown relic {name:?}")))
+                })
+                .collect::<Result<RelicPool, _>>()?;
+        }
+        if let Some(list) = self.get("events") {
+            setup.events = list
+                .split(',')
+                .map(|name| {
+                    event_from_name(name)
+                        .ok_or_else(|| Failure::Usage(format!("unknown event {name:?}")))
+                })
+                .collect::<Result<EventPool, _>>()?;
+        }
+        Ok(setup)
+    }
+
     fn number<T: std::str::FromStr>(&self, key: &str) -> Result<Option<T>, Failure> {
         self.get(key)
             .map(|value| {
@@ -191,6 +230,7 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
         hints: flags.0.contains_key("hints"),
         skip: Skip::NONE,
         first: None,
+        setup: flags.setup()?,
     };
     if let Some(list) = flags.get("skip-buy") {
         for name in list.split(',') {

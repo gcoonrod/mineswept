@@ -6,8 +6,9 @@ use std::fmt;
 use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng, TileView};
 use mineswept_meta::{Profile, RunSummary, Tally};
 use mineswept_run::{
-    Cost, Encounter, EncounterOption, FLOOR_COUNT, Gain, MAP_WIDTH, MapPos, Relic, RoomKind, Run,
-    RunAction, RunEvent, RunRejection, RunStatus, RunView, ShopItem, elite_chances,
+    Cost, Encounter, EncounterOption, Event, EventPool, FLOOR_COUNT, Gain, Loadout, MAP_WIDTH,
+    MapPos, Relic, RelicPool, RoomKind, Run, RunAction, RunEvent, RunRejection, RunSetup,
+    RunStatus, RunView, ShopItem, elite_chances,
 };
 use mineswept_solver::{HintKind, hint};
 
@@ -298,6 +299,8 @@ pub struct RunOptions {
     /// A shop item bought before any other whenever it can be, unless
     /// skipped.
     pub first: Option<ShopItem>,
+    /// The pools and loadout the run is created from.
+    pub setup: RunSetup,
 }
 
 impl RunOptions {
@@ -308,6 +311,7 @@ impl RunOptions {
             hints: true,
             skip: Skip::NONE,
             first: None,
+            setup: RunSetup::DEFAULT,
         }
     }
 
@@ -515,7 +519,7 @@ fn encounter_choice(
 #[must_use]
 pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions) -> RunRecord {
     let hints = options.hints;
-    let mut run = Run::new(seed);
+    let mut run = Run::with_setup(seed, options.setup);
     let mut policy = path.build(seed);
     let mut room_agent = agent.build(room_agent_seed(seed, 0));
     let mut room_actions = 0;
@@ -984,6 +988,55 @@ pub fn item_from_name(name: &str) -> Option<ShopItem> {
         .find(|&item| item_name(item) == name)
 }
 
+/// The lower-case name of `loadout`, as `--loadout` takes it.
+#[must_use]
+pub fn loadout_name(loadout: Loadout) -> String {
+    loadout.name().to_lowercase()
+}
+
+/// The loadout named `name` in lower case, as `--loadout` takes it.
+#[must_use]
+pub fn loadout_from_name(name: &str) -> Option<Loadout> {
+    Loadout::ALL
+        .into_iter()
+        .find(|&loadout| loadout_name(loadout) == name)
+}
+
+/// The relic named `name` in lower case, as `--relics` takes it.
+#[must_use]
+pub fn relic_from_name(name: &str) -> Option<Relic> {
+    Relic::ALL
+        .into_iter()
+        .find(|relic| relic.name().to_lowercase() == name)
+}
+
+/// The event named `name` in lower case, as `--events` takes it.
+#[must_use]
+pub fn event_from_name(name: &str) -> Option<Event> {
+    Event::ALL
+        .into_iter()
+        .find(|event| event.name().to_lowercase() == name)
+}
+
+/// The header's words for `setup`: empty for the default, else its
+/// loadout, if not Standard, and each pool that isn't full.
+fn setup_text(setup: RunSetup) -> String {
+    let names = |names: Vec<&str>| names.join("+").to_lowercase();
+    let mut parts = Vec::new();
+    if setup.loadout != Loadout::Standard {
+        parts.push(format!(", loadout {}", loadout_name(setup.loadout)));
+    }
+    if setup.relics != RelicPool::FULL {
+        let relics = names(setup.relics.iter().map(Relic::name).collect());
+        parts.push(format!(", relics {relics}"));
+    }
+    if setup.events != EventPool::FULL {
+        let events = names(setup.events.iter().map(Event::name).collect());
+        parts.push(format!(", events {events}"));
+    }
+    parts.concat()
+}
+
 fn percent(fraction: f64) -> String {
     format!("{:.1}%", fraction * 100.0)
 }
@@ -1051,9 +1104,10 @@ impl fmt::Display for RunBatchReport {
         let first = self.options.first.map_or_else(String::new, |item| {
             format!(", buying {} first", item_name(item))
         });
+        let setup = setup_text(self.options.setup);
         writeln!(
             f,
-            "agent {}, path {}{hints}{skip}{first}, {} runs, base seed {}",
+            "agent {}, path {}{hints}{skip}{first}{setup}, {} runs, base seed {}",
             self.agent, self.path, self.runs, self.base_seed
         )?;
         writeln!(
@@ -1218,6 +1272,7 @@ mod tests {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Heal),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         let (bought, gold, _) = shop_visit(2, 40, Stock::FULL, skip_heal);
         assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint]);
@@ -1230,6 +1285,7 @@ mod tests {
                 .with(ShopItem::Heal)
                 .with(ShopItem::Relic),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         let stock = Stock::with_relic(Some(Relic::Heart));
         assert_eq!(shop_visit(2, 500, stock, all), (vec![], 500, false));
@@ -1266,6 +1322,7 @@ mod tests {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Relic),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         assert!(!shop_visit(3, 30, stock, skip_relic).2);
         // Healing at full health, and charges with hints off, are not
@@ -1280,6 +1337,7 @@ mod tests {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Hint).with(ShopItem::Heal),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         let mut visits = 0;
         for seed in 0..30 {
@@ -1540,6 +1598,48 @@ mod tests {
         assert!(text.contains("puzzles solved per run"), "{text}");
     }
 
+    /// Runs with a setup gain only pooled relics, place only pooled events,
+    /// and replay from their seed and setup.
+    #[test]
+    fn setup_runs_stay_in_their_pools() {
+        let relics = [Relic::Heart, Relic::Purse, Relic::Satchel, Relic::Charm];
+        let events = [Event::Herbalist, Event::Prospector, Event::Tinker];
+        let setup = RunSetup {
+            relics: relics.into_iter().collect(),
+            events: events.into_iter().collect(),
+            loadout: Loadout::Hoarder,
+        };
+        let options = RunOptions {
+            setup,
+            ..RunOptions::default()
+        };
+        let mut gained = 0;
+        for seed in 0..40 {
+            let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
+            let (run, _) = Run::replay_with(seed, setup, &record.actions).unwrap();
+            assert_eq!(run.view().setup(), setup);
+            assert!(
+                run.view()
+                    .relics()
+                    .iter()
+                    .all(|relic| relics.contains(relic))
+            );
+            gained += run.view().relics().len();
+            for floor in 0..FLOOR_COUNT {
+                for column in 0..MAP_WIDTH {
+                    if let mineswept_run::MapTile::Entered {
+                        kind: RoomKind::Encounter(Encounter::Event(event)),
+                        ..
+                    } = run.view().map().tile(MapPos::new(floor, column))
+                    {
+                        assert!(events.contains(&event), "seed {seed}: {event:?}");
+                    }
+                }
+            }
+        }
+        assert!(gained > 0);
+    }
+
     #[test]
     fn profile_recorded() {
         let report = run_runs(
@@ -1619,6 +1719,7 @@ mod tests {
                     hints,
                     skip: Skip::NONE,
                     first: None,
+                    setup: RunSetup::DEFAULT,
                 };
                 let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
                 let (run, events) = Run::replay(seed, &record.actions).unwrap();
@@ -1926,6 +2027,7 @@ mod tests {
                     hints: true,
                     skip,
                     first,
+                    setup: RunSetup::DEFAULT,
                 },
                 2_000,
                 base_seed,
@@ -2024,6 +2126,40 @@ mod tests {
             "rules end early in {}",
             rules.ended_before(4)
         );
+    }
+
+    /// Loadouts are sidegrades: with the solver and cautious paths over
+    /// 2,000 runs, Scout and Hoarder each win within 5 points of Standard.
+    /// Run in release with
+    /// `cargo test --release -p mineswept-sim -- --ignored loadouts_balanced`.
+    #[test]
+    #[ignore = "plays 6,000 runs: release builds only"]
+    fn loadouts_balanced() {
+        let rate = |loadout| {
+            let options = RunOptions {
+                setup: RunSetup::with_loadout(loadout),
+                ..RunOptions::default()
+            };
+            let report = run_runs(AgentKind::Solver, PathKind::Cautious, options, 2_000, 0);
+            let (low, high) = report.win_interval();
+            println!(
+                "{:<8} wins {:.1}% (95% CI {:.1}% to {:.1}%)",
+                loadout.name(),
+                report.win_rate() * 100.0,
+                low * 100.0,
+                high * 100.0
+            );
+            report.win_rate()
+        };
+        let standard = rate(Loadout::Standard);
+        let misses: Vec<String> = [Loadout::Scout, Loadout::Hoarder]
+            .into_iter()
+            .filter_map(|loadout| {
+                let gap = (rate(loadout) - standard) * 100.0;
+                (gap.abs() > 5.0).then(|| format!("{} is {gap:+.1} points", loadout.name()))
+            })
+            .collect();
+        assert!(misses.is_empty(), "{}", misses.join("; "));
     }
 
     /// Reading the map pays: with scouted danger numbers, cautious paths

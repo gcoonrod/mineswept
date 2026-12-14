@@ -105,7 +105,11 @@ fn main() -> AppExit {
         ..default()
     })
     .insert_resource(settings)
-    .insert_resource(Game::new(settings.single_board, settings.first_seed))
+    .insert_resource(Game::with_setup(
+        settings.single_board,
+        settings.setup,
+        settings.first_seed,
+    ))
     .init_state::<AppState>()
     .init_resource::<Outcome>()
     .init_resource::<ClickLatency>()
@@ -161,7 +165,7 @@ fn start_new_game(
     let Some(request) = requests.read().last() else {
         return;
     };
-    *game = Game::new(settings.single_board, request.seed);
+    *game = Game::with_setup(settings.single_board, settings.setup, request.seed);
     outcome.0 = None;
     queue.clear();
     pause.0 = None;

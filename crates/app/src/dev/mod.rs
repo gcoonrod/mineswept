@@ -3,6 +3,8 @@
 //!
 //! - `MINESWEPT_SEED=N`: seed of the first run (or single board)
 //! - `MINESWEPT_BOARD=W,H,M`: play single boards of this size instead of runs
+//! - `MINESWEPT_LOADOUT=standard|scout|hoarder`: every run starts with this
+//!   loadout, with every relic and event
 //! - `MINESWEPT_PRESENT=vsync|novsync|fifo|immediate|mailbox`: frame presentation
 //! - `MINESWEPT_FPS_CAP=N`: frame-rate cap when vsync is off (default 120)
 //! - `MINESWEPT_NO_GUESS=1`: with single boards, every board is swapped, at
@@ -20,6 +22,7 @@ mod script;
 use bevy::prelude::*;
 use bevy::window::PresentMode;
 use mineswept_core::BoardConfig;
+use mineswept_run::{Loadout, RunSetup};
 
 use crate::config::Settings;
 
@@ -32,7 +35,8 @@ pub struct DevPlugin {
 }
 
 impl DevPlugin {
-    /// Reads `MINESWEPT_SEED`, `MINESWEPT_BOARD` and `MINESWEPT_PRESENT` into
+    /// Reads `MINESWEPT_SEED`, `MINESWEPT_BOARD`, `MINESWEPT_LOADOUT` and
+    /// `MINESWEPT_PRESENT` into
     /// `settings`, and `MINESWEPT_NO_GUESS` into the plugin. Invalid values
     /// keep the default (an invalid board keeps runs) and are reported as
     /// warnings when the plugin is added; so is the no-guess setting in a
@@ -57,6 +61,14 @@ impl DevPlugin {
                 Ok(board) => settings.single_board = Some(board),
                 Err(problem) => warnings.push(format!(
                     "MINESWEPT_BOARD={value:?}: {problem}; playing a run"
+                )),
+            }
+        }
+        if let Some(value) = var("MINESWEPT_LOADOUT") {
+            match parse_loadout(&value) {
+                Some(loadout) => settings.setup = RunSetup::with_loadout(loadout),
+                None => warnings.push(format!(
+                    "MINESWEPT_LOADOUT={value:?} is not one of standard, scout, hoarder; using standard"
                 )),
             }
         }
@@ -127,6 +139,13 @@ fn parse_board(value: &str) -> Result<BoardConfig, String> {
     );
     config.validate().map_err(|error| error.to_string())?;
     Ok(config)
+}
+
+/// Parses a `MINESWEPT_LOADOUT` value: a loadout's name, in any case.
+fn parse_loadout(value: &str) -> Option<Loadout> {
+    Loadout::ALL
+        .into_iter()
+        .find(|loadout| loadout.name().eq_ignore_ascii_case(value.trim()))
 }
 
 /// Parses an on/off setting: `1` is on; `0` or empty is off.
@@ -235,6 +254,32 @@ mod tests {
         assert_eq!(settings.single_board, None);
         assert!(
             plugin.warnings[0].contains("playing a run"),
+            "{:?}",
+            plugin.warnings
+        );
+    }
+
+    #[test]
+    fn scout_in_the_app() {
+        let (settings, plugin) = from(&[("MINESWEPT_LOADOUT", "scout")]);
+        assert_eq!(settings.setup, RunSetup::with_loadout(Loadout::Scout));
+        assert_eq!(plugin.warnings, Vec::<String>::new());
+        // A run and its restart both start from the setup.
+        for seed in [settings.first_seed, 7] {
+            let game = crate::game::Game::with_setup(None, settings.setup, seed);
+            let run = game.run_view().unwrap();
+            assert_eq!(run.relics(), [mineswept_run::Relic::Compass]);
+            assert_eq!(run.hint_charges(), 0);
+            assert_eq!(run.setup(), settings.setup);
+        }
+    }
+
+    #[test]
+    fn unknown_loadout() {
+        let (settings, plugin) = from(&[("MINESWEPT_LOADOUT", "knight")]);
+        assert_eq!(settings.setup, RunSetup::DEFAULT);
+        assert!(
+            plugin.warnings[0].contains("\"knight\""),
             "{:?}",
             plugin.warnings
         );

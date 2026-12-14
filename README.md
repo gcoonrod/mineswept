@@ -175,6 +175,7 @@ variables.
 |---|---|
 | `MINESWEPT_SEED=N` | Seed of the first run (or single board) |
 | `MINESWEPT_BOARD=W,H,M` | Play single boards, W by H with M mines, instead of runs; invalid values warn and keep runs |
+| `MINESWEPT_LOADOUT=standard\|scout\|hoarder` | Every run, restarts included, starts with this [loadout](#runs) and every relic and event; an unknown value warns and keeps `standard` |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
 | `MINESWEPT_NO_GUESS=1` | With `MINESWEPT_BOARD` only: every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed. Runs warn and ignore it |
@@ -230,7 +231,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
-| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE] [--loadout L] [--relics R,...] [--events E,...]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -351,7 +352,11 @@ always gets right. Puzzle moves count as neither guesses nor mine hits.
 item it buys before any other whenever it can. `--skip-buy` names items it
 never buys, to measure what each purchase is worth. `--profile FILE` records
 every run in a new [profile](#profile) and writes it to FILE after the batch;
-the statistics printed are the same.
+the statistics printed are the same. `--loadout standard|scout|hoarder`,
+`--relics` and `--events` (comma-separated names, such as
+`heart,purse,satchel,charm` and `herbalist,prospector,tinker`) set every
+run's [setup](#runs); the header names any part that isn't the default, and
+an unknown name exits with status 2.
 
 **Path policies:**
 - `cautious` (default): takes the reachable room least likely to be an elite,
@@ -371,7 +376,7 @@ entered and event options chosen, and puzzles entered and solved per run,
 and the seeds
 of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
 a base seed that run seeds are drawn from: `play_run(seed, agent, path, options)`
-(with the `RunOptions` of `--hints`, `--skip-buy` and `--buy-first`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+(with the `RunOptions` of `--hints`, `--skip-buy`, `--buy-first` and the setup) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
 same map and boards in the game:
 
 ```
@@ -470,7 +475,8 @@ them on floors 1 to 4. It also checks that cautious paths enter at most three
 quarters as many elites as random ones (`scouting_pays`), and the economy
 targets above, with the `solver`'s cautious paths winning at least 20 points
 more than random ones (`economy`). The `economy` targets must hold on base
-seeds 0, 1 and 2, each on its own.
+seeds 0, 1 and 2, each on its own. Last, Scout and Hoarder each win within 5 points of
+Standard (`loadouts_balanced`, see [Runs](#runs)).
 
 ## Runs
 
@@ -592,8 +598,30 @@ safe in any case: shops are never elites.)
 - **Seeds:** the map, and each room's board seed, depend only on the run's
   seed and the room's place on the map, so a seed always gives the same map
   and the same board in each room, whatever path leads there.
-- **Replay:** the run's seed and the actions played reproduce it exactly
-  (`Run::replay`).
+- **Setup:** a run is created from its seed and a setup (`RunSetup`): a
+  relic pool, an event pool and a loadout. Offers, shops, events and puzzles
+  draw only pooled relics, and the map places only pooled events: an event
+  room whose event is outside the pool holds the next pooled event not yet
+  placed, or a treasure when none is left. A pool only filters, so it never
+  moves another draw. The default setup, every relic and event with the
+  Standard loadout, is the game as before (`Run::new`).
+- **Loadouts:** what a run starts with. A loadout's relic is owned from the
+  start, whatever the pool, and never offered.
+
+  | Loadout | Starts with | `solver` wins |
+  |---|---|---|
+  | Standard | 2 hint charges | 51.1% (49.0% to 53.3%) |
+  | Scout | Compass, no hint charges | 52.5% (50.3% to 54.7%) |
+  | Hoarder | 60 gold, no hint charges | 52.2% (50.0% to 54.4%) |
+
+  Every loadout starts with 3 health. Loadouts are meant as sidegrades: with
+  the `solver` and cautious paths over 2,000 runs, each wins within 5 points
+  of Standard (the ignored release test `loadouts_balanced`). That agent
+  never spends hints, so it barely values what Scout and Hoarder give up. An
+  earlier draft, Scout with Spyglass and Hoarder trading 1 maximum health,
+  missed by +16 and −20 points.
+- **Replay:** the run's seed, its setup and the actions played reproduce it
+  exactly (`Run::replay_with`, or `Run::replay` for the default setup).
 
 The mine counts are tuned with [simulated runs](#simulated-runs): the
 `solver` agent, taking the safest-looking room, wins about half its runs, and
