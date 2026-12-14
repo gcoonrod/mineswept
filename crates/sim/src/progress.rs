@@ -47,7 +47,7 @@ impl ProgressReport {
 ///
 /// # Panics
 ///
-/// Never: a profile never refuses the Standard loadout.
+/// Never: a profile never refuses the Standard loadout at level 0.
 #[must_use]
 pub fn progress(agent: AgentKind, path: PathKind, runs: u32, base_seed: u64) -> ProgressReport {
     let mut seeds = GameRng::new(base_seed);
@@ -63,7 +63,7 @@ pub fn progress(agent: AgentKind, path: PathKind, runs: u32, base_seed: u64) -> 
     for run in 1..=runs {
         let setup = report
             .profile
-            .setup(Loadout::Standard)
+            .setup(Loadout::Standard, 0)
             .expect("Standard is never locked");
         let options = RunOptions {
             setup,

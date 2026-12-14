@@ -176,6 +176,7 @@ variables.
 | `MINESWEPT_SEED=N` | Seed of the first run (or single board) |
 | `MINESWEPT_BOARD=W,H,M` | Play single boards, W by H with M mines, instead of runs; invalid values warn and keep runs |
 | `MINESWEPT_LOADOUT=standard\|scout\|hoarder` | Every run, restarts included, starts with this [loadout](#runs) and every relic and event; an unknown value warns and keeps `standard` |
+| `MINESWEPT_LEVEL=0..5` | Every run, restarts included, is played at this [ladder level](#ladder); anything else warns and keeps level 0 |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
 | `MINESWEPT_NO_GUESS=1` | With `MINESWEPT_BOARD` only: every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed. Runs warn and ignore it |
@@ -231,7 +232,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
-| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE] [--loadout L] [--relics R,...] [--events E,...]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE] [--loadout L] [--relics R,...] [--events E,...] [--level N]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 | `progress [--agent A] [--path P] [--runs N] [--seed S]` | plays N runs (default 200) from base seed S (default 0) with one new profile, each from the content unlocked so far, and prints the run that earned each milestone: see [Progress](#progress) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
@@ -356,8 +357,10 @@ every run in a new [profile](#profile), summarised from the batch's setup,
 and writes it to FILE after the batch; the statistics printed are the same. `--loadout standard|scout|hoarder`,
 `--relics` and `--events` (comma-separated names, such as
 `heart,purse,satchel,charm` and `herbalist,prospector,tinker`) set every
-run's [setup](#runs); the header names any part that isn't the default, and
-an unknown name exits with status 2.
+run's [setup](#runs), and `--level N` (0 to 5) the [ladder level](#ladder);
+the header names any part that isn't the default, and an unknown name or a
+level above 5 exits with status 2. `--profile` needs level 0, since a new
+profile hasn't opened the others.
 
 **Path policies:**
 - `cautious` (default): takes the reachable room least likely to be an elite,
@@ -660,6 +663,35 @@ The mine counts are tuned with [simulated runs](#simulated-runs): the
 the `rules` agent ends most runs by floor 4, with encounter rooms taking
 the place of some boards.
 
+### Ladder
+
+A run is played at a ladder level from 0 to 5 (`RunSetup.level`,
+`crates/run/src/ladder.rs`). Level 0 is the game as described above, and
+every seed plays as it did before levels. Each level adds one modifier, and
+keeps those of the levels below:
+
+| Level | Adds | `solver` wins |
+|---|---|---|
+| 0 | nothing | 51.1% (49.0% to 53.3%) |
+| 1 | shop prices +25%, rounded up: hint 19, healing 25, relic 38 | 50.5% (48.3% to 52.7%) |
+| 2 | 2 or 3 elites on every floor after the first, instead of 1 or 2 | 34.4% (32.4% to 36.6%) |
+| 3 | 10% more mines on floors 4 to 6 (57, 63, 119); their elite boards follow | 20.9% (19.2% to 22.7%) |
+| 4 | no starting hint charges | 20.9% (19.2% to 22.7%) |
+| 5 | maximum health 2 (3 with Heart) | 8.3% (7.2% to 9.6%) |
+
+The rates are the `solver` with cautious paths over 2,000 runs from seed 0
+(the ignored release test `ladder`). The order climbs gently, with the
+biggest step, a third of the health, last: an earlier order with −1 health
+at level 1 dropped the first level to 30%. The `solver` never spends hints,
+so it can't feel level 4, and the test exempts that level from falling;
+players who use hints do feel it. Scout and Hoarder already start without
+hints, so from level 4 Hoarder's 60 gold is pure gain over Standard.
+
+At level 2 and above, the extra elite is one more draw, so the rest of the
+map (scout sides, shops, encounters) differs from level 0's for the same
+seed. Elite chances stay exact at every level. Level 0 is always open, and
+a win at level N opens level N + 1 (see [Profile](#profile)).
+
 ## Profile
 
 A profile is what a player keeps across runs (`crates/meta`). A run's events
@@ -669,9 +701,14 @@ and puzzles solved. A profile adds summaries up into records: runs played and
 won, elites cleared and puzzles solved in total, and runs, wins and the best
 floor for each ladder level. An abandoned run counts as played, not won.
 A summary also holds the relics owned and gold held at the end, the
-loadout's included. Ladder levels are v0.6 work still to come; until then
-every run is level 0, and the game doesn't save a profile yet. The simulator
-can write one (`runs --profile FILE`).
+loadout's included. The game doesn't save a profile yet; the simulator can
+write one (`runs --profile FILE`).
+
+**Ladder levels.** Level 0 is always open, and a won run at level N opens
+level N + 1, up to 5 (`Profile::levels_unlocked`). This follows from the
+per-level records alone, so the save format needs no new lines.
+`Profile::setup(loadout, level)` refuses a loadout or a level not yet
+unlocked.
 
 **Milestones and unlocks.** A new profile has the fresh content: the relics
 Heart, Purse, Satchel and Charm, the events Herbalist, Prospector and
@@ -718,7 +755,8 @@ milestone win
 Blank lines and lines starting with `#` are ignored. Reading is strict: an
 unknown key or milestone, a malformed, repeated or out-of-order line, or
 records that disagree (more wins than runs, totals that differ from the
-levels, a best floor outside 1–6) is an error naming the line. Milestones
+levels, a best floor outside 1–6, a level above 5, or runs at a level no
+win at the level below opened) is an error naming the line, if it has one. Milestones
 must agree with the records: Floor 3, Floor 5, Three puzzles and Win are
 present exactly when the records show them, Two elites needs 2 elites in
 total, and Three relics and Hoard need a run. A file from a newer format

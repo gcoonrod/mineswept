@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use mineswept_run::{EventPool, Loadout, RelicPool, RunSetup};
+use mineswept_run::{EventPool, Loadout, MAX_LEVEL, RelicPool, RunSetup};
 
 use crate::summary::{Ending, RunSummary};
 use crate::unlocks::{FRESH_EVENTS, FRESH_RELICS, Milestone, Unlock};
@@ -22,6 +22,7 @@ pub struct LevelRecord {
 
 /// What a player keeps across runs: records over every run, and for each
 /// ladder level played at, and the milestones earned, which unlock content.
+/// A win at a level opens the next ([`Profile::levels_unlocked`]).
 ///
 /// The totals duplicate the sums over levels on purpose: a saved profile
 /// whose totals and levels disagree is damaged, and reading it fails.
@@ -41,17 +42,25 @@ pub struct Profile {
     pub milestones: BTreeSet<Milestone>,
 }
 
-/// A profile was asked for the setup of a loadout it hasn't unlocked.
+/// Why a profile refused a run setup: what it hasn't unlocked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LockedLoadout(pub Loadout);
+pub enum Locked {
+    /// A loadout no milestone unlocked yet.
+    Loadout(Loadout),
+    /// A ladder level no win opened yet.
+    Level(u8),
+}
 
-impl fmt::Display for LockedLoadout {
+impl fmt::Display for Locked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the {} loadout is locked", self.0.name())
+        match self {
+            Self::Loadout(loadout) => write!(f, "the {} loadout is locked", loadout.name()),
+            Self::Level(level) => write!(f, "level {level} is locked"),
+        }
     }
 }
 
-impl Error for LockedLoadout {}
+impl Error for Locked {}
 
 impl Profile {
     /// A new profile: every record 0, and no levels.
@@ -125,19 +134,36 @@ impl Profile {
             .collect()
     }
 
-    /// The setup for a run with `loadout`: the unlocked pools.
+    /// The highest ladder level open: 0, or 1 above the highest level
+    /// with a win, up to [`MAX_LEVEL`].
+    #[must_use]
+    pub fn levels_unlocked(&self) -> u8 {
+        self.levels
+            .iter()
+            .filter(|(_, record)| record.wins > 0)
+            .map(|(&level, _)| level.saturating_add(1).min(MAX_LEVEL))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The setup for a run with `loadout` at ladder `level`: the unlocked
+    /// pools.
     ///
     /// # Errors
     ///
-    /// [`LockedLoadout`] if `loadout` isn't unlocked.
-    pub fn setup(&self, loadout: Loadout) -> Result<RunSetup, LockedLoadout> {
+    /// [`Locked`] if `loadout` isn't unlocked, or `level` isn't open.
+    pub fn setup(&self, loadout: Loadout, level: u8) -> Result<RunSetup, Locked> {
         if !self.loadouts().contains(&loadout) {
-            return Err(LockedLoadout(loadout));
+            return Err(Locked::Loadout(loadout));
+        }
+        if level > self.levels_unlocked() {
+            return Err(Locked::Level(level));
         }
         Ok(RunSetup {
             relics: self.relic_pool(),
             events: self.event_pool(),
             loadout,
+            level,
         })
     }
 }
@@ -326,13 +352,14 @@ mod tests {
 
     #[test]
     fn fresh_setup() {
-        let setup = Profile::new().setup(Loadout::Standard);
+        let setup = Profile::new().setup(Loadout::Standard, 0);
         assert_eq!(
             setup,
             Ok(RunSetup {
                 relics: FRESH_RELICS.into_iter().collect(),
                 events: FRESH_EVENTS.into_iter().collect(),
                 loadout: Loadout::Standard,
+                level: 0,
             })
         );
     }
@@ -341,12 +368,12 @@ mod tests {
     fn locked_loadout() {
         let mut profile = Profile::new();
         profile.record(&summary(Ending::Lost, 4));
-        let error = profile.setup(Loadout::Scout).expect_err("locked");
-        assert_eq!(error, LockedLoadout(Loadout::Scout));
+        let error = profile.setup(Loadout::Scout, 0).expect_err("locked");
+        assert_eq!(error, Locked::Loadout(Loadout::Scout));
         assert_eq!(error.to_string(), "the Scout loadout is locked");
         profile.record(&summary(Ending::Lost, 5));
         assert_eq!(
-            profile.setup(Loadout::Scout).map(|setup| setup.loadout),
+            profile.setup(Loadout::Scout, 0).map(|setup| setup.loadout),
             Ok(Loadout::Scout)
         );
     }
@@ -354,9 +381,57 @@ mod tests {
     #[test]
     fn fully_unlocked_setup() {
         let profile = everything();
-        assert_eq!(profile.setup(Loadout::Standard), Ok(RunSetup::DEFAULT));
+        assert_eq!(profile.setup(Loadout::Standard, 0), Ok(RunSetup::DEFAULT));
         for loadout in Loadout::ALL {
-            assert_eq!(profile.setup(loadout), Ok(RunSetup::with_loadout(loadout)));
+            assert_eq!(
+                profile.setup(loadout, 0),
+                Ok(RunSetup::with_loadout(loadout))
+            );
         }
+    }
+
+    fn at(level: u8, ending: Ending) -> RunSummary {
+        RunSummary {
+            level,
+            ..summary(ending, 6)
+        }
+    }
+
+    #[test]
+    fn levels_open_with_wins() {
+        let mut profile = Profile::new();
+        assert_eq!(profile.levels_unlocked(), 0);
+        profile.record(&at(0, Ending::Lost));
+        profile.record(&at(0, Ending::Abandoned));
+        assert_eq!(profile.levels_unlocked(), 0, "losses open nothing");
+        profile.record(&at(0, Ending::Won));
+        assert_eq!(profile.levels_unlocked(), 1);
+        profile.record(&at(1, Ending::Won));
+        assert_eq!(profile.levels_unlocked(), 2);
+        profile.record(&at(0, Ending::Won));
+        assert_eq!(profile.levels_unlocked(), 2, "a lower win changes nothing");
+        for level in 2..=MAX_LEVEL {
+            profile.record(&at(level, Ending::Won));
+        }
+        assert_eq!(profile.levels_unlocked(), MAX_LEVEL, "top of the ladder");
+    }
+
+    #[test]
+    fn locked_level() {
+        let mut profile = Profile::new();
+        let error = profile.setup(Loadout::Standard, 1).expect_err("locked");
+        assert_eq!(error, Locked::Level(1));
+        assert_eq!(error.to_string(), "level 1 is locked");
+        profile.record(&at(0, Ending::Won));
+        assert_eq!(
+            profile.setup(Loadout::Standard, 1).map(|setup| setup.level),
+            Ok(1)
+        );
+        assert_eq!(profile.setup(Loadout::Standard, 2), Err(Locked::Level(2)));
+        // A locked loadout is named first.
+        assert_eq!(
+            Profile::new().setup(Loadout::Hoarder, 3),
+            Err(Locked::Loadout(Loadout::Hoarder))
+        );
     }
 }

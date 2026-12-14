@@ -182,9 +182,9 @@ pub(crate) fn event_relic(
     left.get(index).copied()
 }
 
-/// The run's maximum health.
-pub(crate) fn max_health(owned: &[Relic]) -> u8 {
-    BASE_MAX_HEALTH + u8::from(owned.contains(&Relic::Heart))
+/// The maximum health of a run at ladder `level` owning `owned`.
+pub(crate) fn max_health(owned: &[Relic], level: u8) -> u8 {
+    BASE_MAX_HEALTH - crate::ladder::max_health_cut(level) + u8::from(owned.contains(&Relic::Heart))
 }
 
 /// Gold added to each room's.

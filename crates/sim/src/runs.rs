@@ -213,11 +213,13 @@ pub struct RunRecord {
     pub puzzle_gold: u32,
     /// Hint charges gained from solved puzzles.
     pub puzzle_hints: u32,
-    /// What a profile records of the run, at ladder level 0, summarised
-    /// from its setup.
+    /// What a profile records of the run, summarised from its setup, at
+    /// its ladder level.
     pub summary: RunSummary,
     /// Folds the run's events into `summary`.
     tally: Tally,
+    /// The run's ladder level, which sets shop prices.
+    level: u8,
 }
 
 impl RunRecord {
@@ -378,11 +380,12 @@ fn board_config(run: &Run) -> BoardConfig {
 impl RunRecord {
     /// A record of a run from `setup` not yet played.
     fn new(seed: u64, setup: RunSetup) -> Self {
-        let tally = Tally::with_setup(0, setup);
+        let tally = Tally::with_setup(setup);
         Self {
             seed,
             summary: tally.summary(),
             tally,
+            level: setup.level,
             actions: Vec::new(),
             outcome: RunOutcome::Won,
             floor: 0,
@@ -446,7 +449,7 @@ impl RunRecord {
             RunEvent::ShopOpened { .. } => *bought_here = false,
             RunEvent::Bought { item, .. } => {
                 *bought_here = true;
-                self.gold_spent += item.price();
+                self.gold_spent += item.price_at(self.level);
                 match item {
                     ShopItem::Hint => self.hints_bought += 1,
                     ShopItem::Heal => self.heals_bought += 1,
@@ -1021,7 +1024,8 @@ pub fn event_from_name(name: &str) -> Option<Event> {
 }
 
 /// The header's words for `setup`: empty for the default, else its
-/// loadout, if not Standard, and each pool that isn't full.
+/// loadout, if not Standard, each pool that isn't full, and its ladder
+/// level, if not 0.
 fn setup_text(setup: RunSetup) -> String {
     let names = |names: Vec<&str>| names.join("+").to_lowercase();
     let mut parts = Vec::new();
@@ -1035,6 +1039,9 @@ fn setup_text(setup: RunSetup) -> String {
     if setup.events != EventPool::FULL {
         let events = names(setup.events.iter().map(Event::name).collect());
         parts.push(format!(", events {events}"));
+    }
+    if setup.level > 0 {
+        parts.push(format!(", level {}", setup.level));
     }
     parts.concat()
 }
@@ -1182,8 +1189,9 @@ impl fmt::Display for RunBatchReport {
 #[cfg(test)]
 mod tests {
     use mineswept_meta::Ending;
+    use mineswept_run::ladder::NO_HINTS;
     use mineswept_run::relics::SATCHEL_HINTS;
-    use mineswept_run::{BASE_MAX_HEALTH, Event, STARTING_HINTS, Stock};
+    use mineswept_run::{BASE_MAX_HEALTH, Event, MAX_LEVEL, STARTING_HINTS, Stock};
 
     use super::*;
 
@@ -1610,6 +1618,7 @@ mod tests {
             relics: relics.into_iter().collect(),
             events: events.into_iter().collect(),
             loadout: Loadout::Hoarder,
+            level: 0,
         };
         let options = RunOptions {
             setup,
@@ -2161,6 +2170,46 @@ mod tests {
                 (gap.abs() > 5.0).then(|| format!("{} is {gap:+.1} points", loadout.name()))
             })
             .collect();
+        assert!(misses.is_empty(), "{}", misses.join("; "));
+    }
+
+    /// Each ladder level is at least as hard as the one below: over 2,000
+    /// runs at each level with the solver and cautious paths, no level wins
+    /// more often than the one below, levels 1, 2, 3 and 5 win less (the
+    /// solver never spends hints, so it can't feel level 4's), and level 5
+    /// still wins at least 5%. Run in release with
+    /// `cargo test --release -p mineswept-sim -- --ignored ladder`.
+    #[test]
+    #[ignore = "plays 12,000 runs: release builds only"]
+    fn ladder() {
+        let rates: Vec<f64> = (0..=MAX_LEVEL)
+            .map(|level| {
+                let options = RunOptions {
+                    setup: RunSetup::DEFAULT.at_level(level),
+                    ..RunOptions::default()
+                };
+                let report = run_runs(AgentKind::Solver, PathKind::Cautious, options, 2_000, 0);
+                let (low, high) = report.win_interval();
+                println!(
+                    "level {level} wins {:.1}% (95% CI {:.1}% to {:.1}%)",
+                    report.win_rate() * 100.0,
+                    low * 100.0,
+                    high * 100.0
+                );
+                report.win_rate()
+            })
+            .collect();
+        let mut misses = Vec::new();
+        for level in 1..=usize::from(MAX_LEVEL) {
+            let (below, here) = (rates[level - 1], rates[level]);
+            let must_fall = level != usize::from(NO_HINTS);
+            if here > below || (must_fall && here >= below) {
+                misses.push(format!("level {level} is not below level {}", level - 1));
+            }
+        }
+        if rates[usize::from(MAX_LEVEL)] < 0.05 {
+            misses.push("level 5 wins under 5%".to_owned());
+        }
         assert!(misses.is_empty(), "{}", misses.join("; "));
     }
 

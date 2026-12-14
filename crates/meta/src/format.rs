@@ -12,13 +12,17 @@
 //! puzzles, Win), and is written back as version 2. In version 2, those
 //! milestones must be present exactly when the records hold them, Two elites
 //! needs 2 elites in total, and Three relics and Hoard need a run.
+//!
+//! In every version, a level is at most [`MAX_LEVEL`], and a level above 0
+//! is played only once a run at the level below it has been won: a win
+//! opens the next level.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
-use mineswept_run::FLOOR_COUNT;
+use mineswept_run::{FLOOR_COUNT, MAX_LEVEL};
 
 use crate::profile::{LevelRecord, Profile};
 use crate::unlocks::{ELITES_IN_A_RUN, FLOOR_MILESTONES, Milestone, PUZZLES_SOLVED};
@@ -149,7 +153,11 @@ fn level_line(words: &[&str], line: usize) -> Result<(u8, LevelRecord), ProfileE
     if record.best_floor == 0 || usize::from(record.best_floor) > FLOOR_COUNT {
         return inconsistent("best floor out of range");
     }
-    Ok((number(level, line)?, record))
+    let level = number(level, line)?;
+    if level > MAX_LEVEL {
+        return inconsistent("a level above the ladder");
+    }
+    Ok((level, record))
 }
 
 /// Reads a `milestone NAME` line's words after `milestone` into
@@ -345,6 +353,15 @@ impl Profile {
         if sum(|level| level.runs) != Some(runs) || sum(|level| level.wins) != Some(wins) {
             return inconsistent("the totals differ from the levels");
         }
+        let opened = |level: u8| {
+            level == 0
+                || levels
+                    .get(&(level - 1))
+                    .is_some_and(|below: &LevelRecord| below.wins > 0)
+        };
+        if !levels.keys().all(|&level| opened(level)) {
+            return inconsistent("a level played before it was opened");
+        }
         let derived = derived(&levels, wins, puzzles);
         if version == 1 {
             milestones = derived;
@@ -424,8 +441,9 @@ mod tests {
         for _ in 0..1000 {
             let ending = [Ending::Won, Ending::Lost, Ending::Abandoned]
                 [usize::try_from(rng.below(3)).unwrap()];
+            let open = u64::from(profile.levels_unlocked());
             profile.record(&RunSummary {
-                level: u8::try_from(rng.below(4)).unwrap(),
+                level: u8::try_from(rng.below(open + 1)).unwrap(),
                 ending,
                 floor: u8::try_from(rng.below(6) + 1).unwrap(),
                 elites: u32::try_from(rng.below(4)).unwrap(),
@@ -436,7 +454,7 @@ mod tests {
             let text = profile.to_text();
             assert_eq!(Profile::from_text(&text).as_ref(), Ok(&profile), "{text}");
         }
-        assert_eq!(profile.levels.len(), 4);
+        assert_eq!(profile.levels.len(), usize::from(MAX_LEVEL) + 1);
         assert_eq!(profile.milestones.len(), Milestone::ALL.len());
     }
 
@@ -687,7 +705,7 @@ mod tests {
 
     #[test]
     fn levels_out_of_order() {
-        let base = "mineswept-profile 1\nruns 3\nwins 0\nelites 0\npuzzles 0\n";
+        let base = "mineswept-profile 1\nruns 3\nwins 1\nelites 0\npuzzles 0\n";
         let repeated =
             format!("{base}level 0 runs 1 wins 0 best 1\nlevel 0 runs 2 wins 0 best 1\n");
         assert_eq!(
@@ -699,7 +717,7 @@ mod tests {
             read_err(&order),
             ProfileError::at(7, ProfileErrorKind::LevelOrder)
         );
-        let fine = format!("{base}level 0 runs 1 wins 0 best 1\nlevel 2 runs 2 wins 0 best 1\n");
+        let fine = format!("{base}level 0 runs 1 wins 1 best 6\nlevel 1 runs 2 wins 0 best 1\n");
         assert_eq!(
             Profile::from_text(&fine).map(|profile| profile.levels.len()),
             Ok(2)
@@ -723,5 +741,41 @@ mod tests {
             read_err(text).kind,
             ProfileErrorKind::Inconsistent("a level with no runs")
         );
+    }
+
+    #[test]
+    fn level_above_the_ladder() {
+        let text = VALID.replace("level 0 ", "level 6 ");
+        assert_eq!(
+            read_err(&text),
+            ProfileError::at(
+                6,
+                ProfileErrorKind::Inconsistent("a level above the ladder")
+            )
+        );
+    }
+
+    #[test]
+    fn level_no_win_opened() {
+        let base = "mineswept-profile 2\nruns 3\nwins 1\nelites 0\npuzzles 0\n";
+        let milestones = "milestone floor-3\nmilestone floor-5\nmilestone win\n";
+        // Level 2 played with no win at level 1.
+        let text = format!(
+            "{base}level 0 runs 1 wins 1 best 6\nlevel 1 runs 1 wins 0 best 2\nlevel 2 runs 1 wins 0 best 2\n{milestones}"
+        );
+        assert_eq!(
+            read_err(&text).kind,
+            ProfileErrorKind::Inconsistent("a level played before it was opened")
+        );
+        // Level 1 with no level 0 line at all.
+        let text = format!("{base}level 1 runs 3 wins 1 best 6\n{milestones}");
+        assert_eq!(
+            read_err(&text).kind,
+            ProfileErrorKind::Inconsistent("a level played before it was opened")
+        );
+        let fine = format!(
+            "{base}level 0 runs 2 wins 1 best 6\nlevel 1 runs 1 wins 0 best 2\n{milestones}"
+        );
+        assert!(Profile::from_text(&fine).is_ok(), "{fine}");
     }
 }

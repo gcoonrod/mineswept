@@ -8,8 +8,9 @@
 //!
 //! Recording a run also earns [`Milestone`]s, which unlock content for good.
 //! A new profile has only the fresh content ([`FRESH_RELICS`],
-//! [`FRESH_EVENTS`] and the Standard loadout); [`Profile::setup`] gives the
-//! run setup the profile allows.
+//! [`FRESH_EVENTS`] and the Standard loadout). A win at a ladder level opens
+//! the next ([`Profile::levels_unlocked`]); [`Profile::setup`] gives the run
+//! setup the profile allows, for a loadout and a level.
 //!
 //! A profile is saved as a short, versioned text file
 //! ([`Profile::to_text`], [`Profile::from_text`]):
@@ -41,7 +42,7 @@ mod summary;
 mod unlocks;
 
 pub use format::{FORMAT_VERSION, ProfileError, ProfileErrorKind};
-pub use profile::{LevelRecord, LockedLoadout, Profile};
+pub use profile::{LevelRecord, Locked, Profile};
 pub use summary::{Ending, RunSummary, Tally};
 pub use unlocks::{
     ELITES_IN_A_RUN, FLOOR_MILESTONES, FRESH_EVENTS, FRESH_RELICS, HOARD_GOLD, Milestone,

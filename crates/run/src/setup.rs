@@ -2,9 +2,10 @@
 //!
 //! A [`RunSetup`] is the whole input a run needs besides its seed: a
 //! [`RelicPool`] (the relics offers, shops, events and puzzles may draw), an
-//! [`EventPool`] (the events the map may place) and a [`Loadout`] (the
-//! run's starting values). [`RunSetup::default`] is every relic, every
-//! event and [`Loadout::Standard`]: the game as it was before setups, so
+//! [`EventPool`] (the events the map may place), a [`Loadout`] (the
+//! run's starting values) and a ladder level (see [`ladder`](crate::ladder)).
+//! [`RunSetup::default`] is every relic, every event, [`Loadout::Standard`]
+//! and level 0: the game as it was before setups, so
 //! [`Run::new`](crate::Run::new) is [`Run::with_setup`](crate::Run::with_setup)
 //! with the default.
 //!
@@ -156,20 +157,30 @@ pub struct RunSetup {
     pub events: EventPool,
     /// What the run starts with.
     pub loadout: Loadout,
+    /// The ladder level, from 0 to [`MAX_LEVEL`](crate::ladder::MAX_LEVEL).
+    pub level: u8,
 }
 
 impl RunSetup {
-    /// The default setup: every relic, every event, the Standard loadout.
+    /// The default setup: every relic, every event, the Standard loadout,
+    /// level 0.
     pub const DEFAULT: Self = Self::with_loadout(Loadout::Standard);
 
-    /// Every relic and every event, with `loadout`.
+    /// Every relic and every event, with `loadout`, at level 0.
     #[must_use]
     pub const fn with_loadout(loadout: Loadout) -> Self {
         Self {
             relics: RelicPool::FULL,
             events: EventPool::FULL,
             loadout,
+            level: 0,
         }
+    }
+
+    /// This setup at ladder level `level`.
+    #[must_use]
+    pub const fn at_level(self, level: u8) -> Self {
+        Self { level, ..self }
     }
 }
 

@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use mineswept_core::BoardConfig;
-use mineswept_run::{EventPool, RelicPool, RunSetup};
+use mineswept_run::{EventPool, MAX_LEVEL, RelicPool, RunSetup};
 use mineswept_sim::{
     AgentKind, Boards, PathKind, Replay, RunOptions, Skip, board_spec, event_from_name,
     item_from_name, loadout_from_name, parse_board, play_boards, progress, record_text,
@@ -21,7 +21,7 @@ usage:
   mineswept-sim replay FILE
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
                        [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic] [--profile FILE]
-                       [--loadout standard|scout|hoarder] [--relics R,R,...] [--events E,E,...]
+                       [--loadout standard|scout|hoarder] [--relics R,R,...] [--events E,E,...] [--level 0-5]
   mineswept-sim progress [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
@@ -48,7 +48,9 @@ usage:
   --relics   in runs, the only relics runs may draw (comma-separated, e.g.
              heart,purse,satchel,charm; default every relic)
   --events   in runs, the only events maps may place (comma-separated, e.g.
-             herbalist,prospector,tinker; default every event)";
+             herbalist,prospector,tinker; default every event)
+  --level    in runs, the ladder level every run is played at, 0 to 5
+             (default 0); not with --profile above 0";
 
 /// Why the command failed.
 enum Failure {
@@ -101,6 +103,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
                 "loadout",
                 "relics",
                 "events",
+                "level",
             ],
             &["hints"],
         )?),
@@ -201,6 +204,14 @@ impl Flags {
                 })
                 .collect::<Result<EventPool, _>>()?;
         }
+        if let Some(level) = self.number::<u8>("level")? {
+            if level > MAX_LEVEL {
+                return Err(Failure::Usage(format!(
+                    "--level {level} is above the ladder (0 to {MAX_LEVEL})"
+                )));
+            }
+            setup.level = level;
+        }
         Ok(setup)
     }
 
@@ -253,6 +264,12 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
         let item = item_from_name(name)
             .ok_or_else(|| Failure::Usage(format!("unknown shop item {name:?}")))?;
         options.first = Some(item);
+    }
+    if options.setup.level > 0 && flags.get("profile").is_some() {
+        return Err(Failure::Usage(format!(
+            "--profile needs level 0: a new profile hasn't opened level {}",
+            options.setup.level
+        )));
     }
     let report = run_runs(agent, path, options, runs, seed);
     emit(&report.to_string())?;
