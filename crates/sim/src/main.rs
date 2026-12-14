@@ -18,7 +18,7 @@ usage:
   mineswept-sim play   [--agent rules|random|solver|fallible] [--board W,H,M] --seed S [--out FILE] [--no-guess]
   mineswept-sim replay FILE
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
-                       [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic]
+                       [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic] [--profile FILE]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
@@ -33,7 +33,9 @@ usage:
   --hints    in runs, spends a hint charge instead of each guess while any
              are left, and plays the hint
   --skip-buy in runs, never buys these shop items (comma-separated)
-  --buy-first in runs, buys this shop item before any other whenever it can";
+  --buy-first in runs, buys this shop item before any other whenever it can
+  --profile  in runs, records every run in a new player profile and writes
+             it to FILE after the batch, replacing any file there";
 
 /// Why the command failed.
 enum Failure {
@@ -75,7 +77,15 @@ fn run(args: &[String]) -> Result<(), Failure> {
         )?),
         "runs" => runs_command(&Flags::parse(
             rest,
-            &["agent", "path", "runs", "seed", "skip-buy", "buy-first"],
+            &[
+                "agent",
+                "path",
+                "runs",
+                "seed",
+                "skip-buy",
+                "buy-first",
+                "profile",
+            ],
             &["hints"],
         )?),
         "replay" => match rest {
@@ -194,7 +204,13 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
             .ok_or_else(|| Failure::Usage(format!("unknown shop item {name:?}")))?;
         options.first = Some(item);
     }
-    emit(&run_runs(agent, path, options, runs, seed).to_string())
+    let report = run_runs(agent, path, options, runs, seed);
+    emit(&report.to_string())?;
+    if let Some(path) = flags.get("profile") {
+        fs::write(path, report.profile.to_text())
+            .map_err(|error| Failure::Failed(format!("cannot write profile {path}: {error}")))?;
+    }
+    Ok(())
 }
 
 fn play_command(flags: &Flags) -> Result<(), Failure> {

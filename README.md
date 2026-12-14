@@ -32,6 +32,7 @@ crates/
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
   run/              mineswept-run: a seeded run across a fogged dungeon map, with health
+  meta/             mineswept-meta: the player profile kept across runs, and its save format
   sim/              mineswept-sim: headless play of boards and runs by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
@@ -229,7 +230,7 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
-| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -348,7 +349,9 @@ board, without hints; its first reveal is the answer, which the `solver`
 always gets right. Puzzle moves count as neither guesses nor mine hits.
 `--buy-first` names an
 item it buys before any other whenever it can. `--skip-buy` names items it
-never buys, to measure what each purchase is worth.
+never buys, to measure what each purchase is worth. `--profile FILE` records
+every run in a new [profile](#profile) and writes it to FILE after the batch;
+the statistics printed are the same.
 
 **Path policies:**
 - `cautious` (default): takes the reachable room least likely to be an elite,
@@ -596,6 +599,36 @@ The mine counts are tuned with [simulated runs](#simulated-runs): the
 `solver` agent, taking the safest-looking room, wins about half its runs, and
 the `rules` agent ends most runs by floor 4, with encounter rooms taking
 the place of some boards.
+
+## Profile
+
+A profile is what a player keeps across runs (`crates/meta`). A run's events
+are folded into a summary: the ladder level it was played at, whether it was
+won, lost or abandoned, the deepest floor reached, and the elites cleared
+and puzzles solved. A profile adds summaries up into records: runs played and
+won, elites cleared and puzzles solved in total, and runs, wins and the best
+floor for each ladder level. An abandoned run counts as played, not won.
+Ladder levels, unlocks and loadouts are v0.6 work still to come; until then
+every run is level 0, and the game doesn't save a profile yet. The simulator
+can write one (`runs --profile FILE`).
+
+A profile is saved as versioned text, one record per line:
+
+```
+mineswept-profile 1
+runs 1000
+wins 510
+elites 124
+puzzles 146
+level 0 runs 1000 wins 510 best 6
+```
+
+Blank lines and lines starting with `#` are ignored. Reading is strict: an
+unknown key, a malformed or repeated line, or records that disagree (more
+wins than runs, totals that differ from the levels, a best floor outside 1–6)
+is an error naming the line. A file from a newer format version is reported
+as such, so it can be kept rather than overwritten. Each later format version
+will still read the older ones.
 
 ## Web build
 

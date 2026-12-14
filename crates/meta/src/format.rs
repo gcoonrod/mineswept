@@ -1,0 +1,468 @@
+//! The profile save format: short, versioned, line-based text.
+//!
+//! The first line is `mineswept-profile` and the format version. The four
+//! totals follow, `runs N`, `wins N`, `elites N` and `puzzles N`, each
+//! exactly once, then one `level L runs N wins N best F` line for each level
+//! played at, in increasing order of level. Blank lines and lines starting
+//! with `#` are ignored.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt::{self, Write as _};
+use std::str::FromStr;
+
+use mineswept_run::FLOOR_COUNT;
+
+use crate::profile::{LevelRecord, Profile};
+
+/// The profile format version this crate writes and reads.
+pub const FORMAT_VERSION: u32 = 1;
+
+const MAGIC: &str = "mineswept-profile";
+
+/// The totals, in the order they are written.
+const TOTALS: [&str; 4] = ["runs", "wins", "elites", "puzzles"];
+
+/// Why a saved profile could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileError {
+    /// The line at fault, counted from 1; `None` when the fault is in the
+    /// file as a whole, such as a missing total or totals that disagree.
+    pub line: Option<usize>,
+    /// What is wrong.
+    pub kind: ProfileErrorKind,
+}
+
+/// What is wrong with a saved profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileErrorKind {
+    /// The text doesn't start with a `mineswept-profile` line naming a
+    /// version.
+    Header,
+    /// The profile was saved by a newer version of the game, in this format
+    /// version. It must not be overwritten.
+    NewerVersion(u32),
+    /// A line starts with a key the format doesn't have.
+    UnknownKey(String),
+    /// A line has the wrong number of words, or the wrong words between its
+    /// numbers.
+    Malformed,
+    /// A number is malformed, or too large.
+    BadNumber,
+    /// This total has no line.
+    Missing(&'static str),
+    /// A total, or a level, appears twice.
+    Repeated,
+    /// A level comes after a higher one.
+    LevelOrder,
+    /// Records disagree with each other: this says how.
+    Inconsistent(&'static str),
+}
+
+impl ProfileError {
+    const fn at(line: usize, kind: ProfileErrorKind) -> Self {
+        Self {
+            line: Some(line),
+            kind,
+        }
+    }
+
+    const fn whole(kind: ProfileErrorKind) -> Self {
+        Self { line: None, kind }
+    }
+
+    /// Whether the profile was saved by a newer version of the game, and so
+    /// must not be overwritten.
+    #[must_use]
+    pub const fn is_newer_version(&self) -> bool {
+        matches!(self.kind, ProfileErrorKind::NewerVersion(_))
+    }
+}
+
+impl fmt::Display for ProfileErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Header => write!(f, "not a profile: expected `{MAGIC} {FORMAT_VERSION}`"),
+            Self::NewerVersion(version) => write!(
+                f,
+                "saved by a newer version (format {version}; this build reads up to {FORMAT_VERSION})"
+            ),
+            Self::UnknownKey(key) => write!(f, "unknown key `{key}`"),
+            Self::Malformed => f.write_str("malformed line"),
+            Self::BadNumber => f.write_str("malformed or too large number"),
+            Self::Missing(total) => write!(f, "missing `{total}`"),
+            Self::Repeated => f.write_str("repeated line"),
+            Self::LevelOrder => f.write_str("levels out of order"),
+            Self::Inconsistent(how) => write!(f, "records disagree: {how}"),
+        }
+    }
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "line {line}: {}", self.kind),
+            None => self.kind.fmt(f),
+        }
+    }
+}
+
+impl Error for ProfileError {}
+
+fn number<T: FromStr>(word: &str, line: usize) -> Result<T, ProfileError> {
+    word.parse()
+        .map_err(|_| ProfileError::at(line, ProfileErrorKind::BadNumber))
+}
+
+/// Reads a `level L runs N wins N best F` line's words after `level`.
+fn level_line(words: &[&str], line: usize) -> Result<(u8, LevelRecord), ProfileError> {
+    let [level, "runs", runs, "wins", wins, "best", best] = words else {
+        return Err(ProfileError::at(line, ProfileErrorKind::Malformed));
+    };
+    let record = LevelRecord {
+        runs: number(runs, line)?,
+        wins: number(wins, line)?,
+        best_floor: number(best, line)?,
+    };
+    let inconsistent = |how| Err(ProfileError::at(line, ProfileErrorKind::Inconsistent(how)));
+    if record.runs == 0 {
+        return inconsistent("a level with no runs");
+    }
+    if record.wins > record.runs {
+        return inconsistent("more wins than runs");
+    }
+    if record.best_floor == 0 || usize::from(record.best_floor) > FLOOR_COUNT {
+        return inconsistent("best floor out of range");
+    }
+    Ok((number(level, line)?, record))
+}
+
+impl Profile {
+    /// The profile as saved text, in the current format version. Equal
+    /// profiles give equal text.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let mut text = format!("{MAGIC} {FORMAT_VERSION}\n");
+        let totals = [self.runs, self.wins, self.elites, self.puzzles];
+        for (key, value) in TOTALS.into_iter().zip(totals) {
+            let _ = writeln!(text, "{key} {value}");
+        }
+        for (level, record) in &self.levels {
+            let _ = writeln!(
+                text,
+                "level {level} runs {} wins {} best {}",
+                record.runs, record.wins, record.best_floor
+            );
+        }
+        text
+    }
+
+    /// Reads a profile saved by [`Profile::to_text`].
+    ///
+    /// # Errors
+    ///
+    /// A [`ProfileError`] naming the line at fault, if any, when the text
+    /// isn't a profile, was saved by a newer version, has an unknown key, a
+    /// malformed line or number, a missing or repeated total, a repeated or
+    /// out-of-order level, or records that disagree.
+    pub fn from_text(text: &str) -> Result<Self, ProfileError> {
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.trim()))
+            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+
+        let Some((line, header)) = lines.next() else {
+            return Err(ProfileError::whole(ProfileErrorKind::Header));
+        };
+        let version = match header.split_whitespace().collect::<Vec<_>>()[..] {
+            [MAGIC, version] => version.parse::<u32>().ok().filter(|&version| version > 0),
+            _ => None,
+        }
+        .ok_or(ProfileError::at(line, ProfileErrorKind::Header))?;
+        if version > FORMAT_VERSION {
+            return Err(ProfileError::at(
+                line,
+                ProfileErrorKind::NewerVersion(version),
+            ));
+        }
+
+        let mut totals: [Option<u64>; 4] = [None; 4];
+        let mut levels = BTreeMap::new();
+        for (line, text) in lines {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let Some((key, rest)) = words.split_first() else {
+                continue;
+            };
+            if *key == "level" {
+                let (level, record) = level_line(rest, line)?;
+                match levels.last_key_value() {
+                    Some((&last, _)) if last == level => {
+                        return Err(ProfileError::at(line, ProfileErrorKind::Repeated));
+                    }
+                    Some((&last, _)) if last > level => {
+                        return Err(ProfileError::at(line, ProfileErrorKind::LevelOrder));
+                    }
+                    _ => levels.insert(level, record),
+                };
+                continue;
+            }
+            let Some(index) = TOTALS.iter().position(|total| total == key) else {
+                return Err(ProfileError::at(
+                    line,
+                    ProfileErrorKind::UnknownKey((*key).to_owned()),
+                ));
+            };
+            let [value] = rest else {
+                return Err(ProfileError::at(line, ProfileErrorKind::Malformed));
+            };
+            if totals[index].is_some() {
+                return Err(ProfileError::at(line, ProfileErrorKind::Repeated));
+            }
+            totals[index] = Some(number(value, line)?);
+        }
+
+        let mut values = [0; 4];
+        for (index, total) in totals.into_iter().enumerate() {
+            values[index] = total.ok_or(ProfileError::whole(ProfileErrorKind::Missing(
+                TOTALS[index],
+            )))?;
+        }
+        let [runs, wins, elites, puzzles] = values;
+        let inconsistent = |how| Err(ProfileError::whole(ProfileErrorKind::Inconsistent(how)));
+        if wins > runs {
+            return inconsistent("more wins than runs");
+        }
+        let sum = |field: fn(&LevelRecord) -> u64| -> Option<u64> {
+            levels.values().map(field).try_fold(0_u64, u64::checked_add)
+        };
+        if sum(|level| level.runs) != Some(runs) || sum(|level| level.wins) != Some(wins) {
+            return inconsistent("the totals differ from the levels");
+        }
+        Ok(Self {
+            runs,
+            wins,
+            elites,
+            puzzles,
+            levels,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mineswept_core::GameRng;
+
+    use super::*;
+    use crate::summary::{Ending, RunSummary};
+
+    fn read_err(text: &str) -> ProfileError {
+        Profile::from_text(text).expect_err("should not read")
+    }
+
+    const VALID: &str = "mineswept-profile 1\nruns 12\nwins 3\nelites 15\npuzzles 7\nlevel 0 runs 12 wins 3 best 6\n";
+
+    #[test]
+    fn written_profile() {
+        let profile = Profile {
+            runs: 12,
+            wins: 3,
+            elites: 15,
+            puzzles: 7,
+            levels: BTreeMap::from([(
+                0,
+                LevelRecord {
+                    runs: 12,
+                    wins: 3,
+                    best_floor: 6,
+                },
+            )]),
+        };
+        assert_eq!(profile.to_text(), VALID);
+        assert_eq!(Profile::from_text(VALID), Ok(profile));
+    }
+
+    #[test]
+    fn new_profile_written() {
+        assert_eq!(
+            Profile::new().to_text(),
+            "mineswept-profile 1\nruns 0\nwins 0\nelites 0\npuzzles 0\n"
+        );
+        assert_eq!(
+            Profile::from_text(&Profile::new().to_text()),
+            Ok(Profile::new())
+        );
+    }
+
+    #[test]
+    fn round_trip() {
+        let mut rng = GameRng::new(7);
+        let mut profile = Profile::new();
+        for _ in 0..1000 {
+            let ending = [Ending::Won, Ending::Lost, Ending::Abandoned]
+                [usize::try_from(rng.below(3)).unwrap()];
+            profile.record(&RunSummary {
+                level: u8::try_from(rng.below(4)).unwrap(),
+                ending,
+                floor: u8::try_from(rng.below(6) + 1).unwrap(),
+                elites: u32::try_from(rng.below(4)).unwrap(),
+                puzzles: u32::try_from(rng.below(3)).unwrap(),
+            });
+            let text = profile.to_text();
+            assert_eq!(Profile::from_text(&text).as_ref(), Ok(&profile), "{text}");
+        }
+        assert_eq!(profile.levels.len(), 4);
+    }
+
+    #[test]
+    fn newer_version() {
+        let error = read_err("mineswept-profile 2\nruns 0\n");
+        assert_eq!(
+            error,
+            ProfileError::at(1, ProfileErrorKind::NewerVersion(2))
+        );
+        assert!(error.is_newer_version());
+        assert!(error.to_string().contains("format 2"), "{error}");
+    }
+
+    #[test]
+    fn unknown_key() {
+        let error = read_err(&VALID.replace("puzzles 7\n", "puzzles 7\ngems 4\n"));
+        assert_eq!(
+            error,
+            ProfileError::at(6, ProfileErrorKind::UnknownKey("gems".into()))
+        );
+        assert_eq!(error.to_string(), "line 6: unknown key `gems`");
+        assert!(!error.is_newer_version());
+    }
+
+    #[test]
+    fn records_disagree() {
+        let text = "mineswept-profile 1\nruns 5\nwins 0\nelites 0\npuzzles 0\nlevel 0 runs 4 wins 0 best 2\n";
+        assert_eq!(
+            read_err(text).kind,
+            ProfileErrorKind::Inconsistent("the totals differ from the levels")
+        );
+        let wins = VALID.replace("wins 3\n", "wins 13\n");
+        assert_eq!(
+            read_err(&wins).kind,
+            ProfileErrorKind::Inconsistent("more wins than runs")
+        );
+        let level_wins = VALID.replace("wins 3 best", "wins 13 best");
+        assert_eq!(
+            read_err(&level_wins),
+            ProfileError::at(6, ProfileErrorKind::Inconsistent("more wins than runs"))
+        );
+    }
+
+    #[test]
+    fn comments_ignored() {
+        let text = format!(
+            "# my profile\n\n{}",
+            VALID.replace("wins 3\n", "wins 3\n\n  # note\n")
+        );
+        assert_eq!(Profile::from_text(&text), Profile::from_text(VALID));
+    }
+
+    #[test]
+    fn no_header() {
+        assert_eq!(read_err(""), ProfileError::whole(ProfileErrorKind::Header));
+        assert_eq!(read_err("runs 0\n").kind, ProfileErrorKind::Header);
+        assert_eq!(
+            read_err("mineswept-replay 1\n").kind,
+            ProfileErrorKind::Header
+        );
+        assert_eq!(
+            read_err("mineswept-profile 0\n").kind,
+            ProfileErrorKind::Header
+        );
+        assert_eq!(
+            read_err("mineswept-profile\n").kind,
+            ProfileErrorKind::Header
+        );
+    }
+
+    #[test]
+    fn bad_number() {
+        assert_eq!(
+            read_err(&VALID.replace("elites 15", "elites lots")),
+            ProfileError::at(4, ProfileErrorKind::BadNumber)
+        );
+        assert_eq!(
+            read_err(&VALID.replace("level 0 ", "level 300 ")).kind,
+            ProfileErrorKind::BadNumber
+        );
+        assert_eq!(
+            read_err(&VALID.replace("runs 12\n", "runs -1\n")).kind,
+            ProfileErrorKind::BadNumber
+        );
+    }
+
+    #[test]
+    fn malformed_lines() {
+        assert_eq!(
+            read_err(&VALID.replace("runs 12\n", "runs 12 13\n")),
+            ProfileError::at(2, ProfileErrorKind::Malformed)
+        );
+        assert_eq!(
+            read_err(&VALID.replace("best 6", "top 6")).kind,
+            ProfileErrorKind::Malformed
+        );
+    }
+
+    #[test]
+    fn missing_total() {
+        assert_eq!(
+            read_err(&VALID.replace("elites 15\n", "")),
+            ProfileError::whole(ProfileErrorKind::Missing("elites"))
+        );
+    }
+
+    #[test]
+    fn repeated_total() {
+        assert_eq!(
+            read_err(&VALID.replace("wins 3\n", "wins 3\nwins 3\n")),
+            ProfileError::at(4, ProfileErrorKind::Repeated)
+        );
+    }
+
+    #[test]
+    fn levels_out_of_order() {
+        let base = "mineswept-profile 1\nruns 3\nwins 0\nelites 0\npuzzles 0\n";
+        let repeated =
+            format!("{base}level 0 runs 1 wins 0 best 1\nlevel 0 runs 2 wins 0 best 1\n");
+        assert_eq!(
+            read_err(&repeated),
+            ProfileError::at(7, ProfileErrorKind::Repeated)
+        );
+        let order = format!("{base}level 1 runs 1 wins 0 best 1\nlevel 0 runs 2 wins 0 best 1\n");
+        assert_eq!(
+            read_err(&order),
+            ProfileError::at(7, ProfileErrorKind::LevelOrder)
+        );
+        let fine = format!("{base}level 0 runs 1 wins 0 best 1\nlevel 2 runs 2 wins 0 best 1\n");
+        assert_eq!(
+            Profile::from_text(&fine).map(|profile| profile.levels.len()),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn best_floor_out_of_range() {
+        for best in ["best 0", "best 7"] {
+            assert_eq!(
+                read_err(&VALID.replace("best 6", best)),
+                ProfileError::at(6, ProfileErrorKind::Inconsistent("best floor out of range"))
+            );
+        }
+    }
+
+    #[test]
+    fn level_without_runs() {
+        let text = "mineswept-profile 1\nruns 0\nwins 0\nelites 0\npuzzles 0\nlevel 0 runs 0 wins 0 best 1\n";
+        assert_eq!(
+            read_err(text).kind,
+            ProfileErrorKind::Inconsistent("a level with no runs")
+        );
+    }
+}

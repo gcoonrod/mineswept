@@ -343,3 +343,37 @@ fn runs_buy_first() {
         "unknown shop item \"sword\"",
     );
 }
+
+#[test]
+fn runs_write_a_profile() {
+    let path = temp_file("runs.profile");
+    let args = ["runs", "--runs", "50", "--seed", "3"];
+    let with = sim(&[&args[..], &["--profile", path.to_str().unwrap()]].concat());
+    assert_eq!(with.status.code(), Some(0), "{}", stderr(&with));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let profile = mineswept_meta::Profile::from_text(&text).expect("a readable profile");
+    assert_eq!(profile.runs, 50, "{text}");
+    let won_line = format!("won        {:>6}", profile.wins);
+    assert!(
+        stdout(&with).contains(&won_line),
+        "{text}\n{}",
+        stdout(&with)
+    );
+
+    // The statistics don't change with --profile.
+    let without = sim(&args);
+    assert_eq!(stdout(&with), stdout(&without));
+}
+
+#[test]
+fn unwritable_profile_exits_1() {
+    let path = temp_file("missing-dir").join("runs.profile");
+    let output = sim(&["runs", "--runs", "5", "--profile", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot write profile"),
+        "{}",
+        stderr(&output)
+    );
+}
