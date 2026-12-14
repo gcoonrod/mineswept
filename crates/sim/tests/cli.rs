@@ -354,6 +354,12 @@ fn runs_write_a_profile() {
     std::fs::remove_file(path).unwrap();
     let profile = mineswept_meta::Profile::from_text(&text).expect("a readable profile");
     assert_eq!(profile.runs, 50, "{text}");
+    assert!(profile.wins > 0, "{text}");
+    assert!(
+        profile.milestones.contains(&mineswept_meta::Milestone::Win),
+        "{text}"
+    );
+    assert!(text.contains("milestone win\n"), "{text}");
     let won_line = format!("won        {:>6}", profile.wins);
     assert!(
         stdout(&with).contains(&won_line),
@@ -445,4 +451,41 @@ fn runs_reject_unknown_setup_names() {
         &sim(&["runs", "--events", "party"]),
         "unknown event \"party\"",
     );
+}
+
+#[test]
+fn progress_printed() {
+    let output = sim(&["progress", "--runs", "50"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().skip(1).take(7).collect();
+    let names = [
+        "floor-3",
+        "floor-5",
+        "two-elites",
+        "three-puzzles",
+        "three-relics",
+        "hoard",
+        "win",
+    ];
+    for (line, name) in lines.iter().zip(names) {
+        assert!(line.starts_with(name), "{text}");
+        assert!(
+            line.ends_with("not earned") || line.contains(" run "),
+            "{text}"
+        );
+    }
+    assert_eq!(lines.len(), 7, "{text}");
+    assert_eq!(text, stdout(&sim(&["progress", "--runs", "50"])));
+}
+
+#[test]
+fn progress_rejects_bad_arguments() {
+    for args in [
+        &["progress", "--runs", "0"][..],
+        &["progress", "--hints"],
+        &["progress", "--agent", "wizard"],
+    ] {
+        assert_eq!(sim(args).status.code(), Some(2), "{args:?}");
+    }
 }

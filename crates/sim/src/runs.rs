@@ -213,7 +213,8 @@ pub struct RunRecord {
     pub puzzle_gold: u32,
     /// Hint charges gained from solved puzzles.
     pub puzzle_hints: u32,
-    /// What a profile records of the run, at ladder level 0.
+    /// What a profile records of the run, at ladder level 0, summarised
+    /// from its setup.
     pub summary: RunSummary,
     /// Folds the run's events into `summary`.
     tally: Tally,
@@ -375,12 +376,13 @@ fn board_config(run: &Run) -> BoardConfig {
 }
 
 impl RunRecord {
-    /// A record of a run not yet played.
-    fn new(seed: u64) -> Self {
+    /// A record of a run from `setup` not yet played.
+    fn new(seed: u64, setup: RunSetup) -> Self {
+        let tally = Tally::with_setup(0, setup);
         Self {
             seed,
-            summary: Tally::new(0).summary(),
-            tally: Tally::new(0),
+            summary: tally.summary(),
+            tally,
             actions: Vec::new(),
             outcome: RunOutcome::Won,
             floor: 0,
@@ -523,7 +525,7 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions
     let mut policy = path.build(seed);
     let mut room_agent = agent.build(room_agent_seed(seed, 0));
     let mut room_actions = 0;
-    let mut record = RunRecord::new(seed);
+    let mut record = RunRecord::new(seed, options.setup);
     // Whether the open shop sold anything on this visit.
     let mut bought_here = false;
     record.outcome = loop {
@@ -1503,7 +1505,7 @@ mod tests {
     fn event_health_is_no_mine_hit() {
         // A Prospector's health cost counts as an event choice, never a
         // mine hit.
-        let mut record = RunRecord::new(0);
+        let mut record = RunRecord::new(0, RunSetup::DEFAULT);
         let option = Encounter::Event(Event::Prospector).options()[0];
         let mut bought = false;
         for event in [
@@ -1524,7 +1526,7 @@ mod tests {
 
     #[test]
     fn failed_puzzle_is_no_mine_hit() {
-        let mut record = RunRecord::new(0);
+        let mut record = RunRecord::new(0, RunSetup::DEFAULT);
         let mut bought = false;
         let room = MapPos::new(1, 0);
         let reward = Gain::Gold(40);

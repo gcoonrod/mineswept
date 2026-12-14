@@ -3623,6 +3623,7 @@ version = "0.6.0-dev"
 dependencies = [
  "mineswept-core",
  "mineswept-run",
+ "mineswept-solver",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! Run summaries: what a profile records of one run, folded from its events.
 
-use mineswept_run::{RoomKind, RunEvent};
+use mineswept_run::{RoomKind, RunEvent, RunSetup};
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,14 +27,30 @@ pub struct RunSummary {
     pub elites: u32,
     /// Puzzles answered with a safe tile.
     pub puzzles: u32,
+    /// Relics owned at the end, the loadout's relic included.
+    pub relics: u8,
+    /// Gold held at the end.
+    pub gold: u32,
 }
 
 impl RunSummary {
-    /// The summary of a run played at `level` whose events, in order, are
-    /// `events`: the same as observing each with a [`Tally`].
+    /// The summary of a run played at `level` with the default setup, whose
+    /// events, in order, are `events`: the same as observing each with a
+    /// [`Tally`].
     #[must_use]
     pub fn from_events<'a>(level: u8, events: impl IntoIterator<Item = &'a RunEvent>) -> Self {
-        let mut tally = Tally::new(level);
+        Self::from_events_with(level, RunSetup::DEFAULT, events)
+    }
+
+    /// The summary of a run played at `level` from `setup`, whose events, in
+    /// order, are `events`.
+    #[must_use]
+    pub fn from_events_with<'a>(
+        level: u8,
+        setup: RunSetup,
+        events: impl IntoIterator<Item = &'a RunEvent>,
+    ) -> Self {
+        let mut tally = Tally::with_setup(level, setup);
         for event in events {
             tally.observe(event);
         }
@@ -51,10 +67,18 @@ pub struct Tally {
 }
 
 impl Tally {
-    /// A tally for a run played at `level`, before any event: abandoned on
-    /// floor 1, with nothing cleared.
+    /// A tally for a run played at `level` with the default setup, before
+    /// any event.
     #[must_use]
     pub const fn new(level: u8) -> Self {
+        Self::with_setup(level, RunSetup::DEFAULT)
+    }
+
+    /// A tally for a run played at `level` from `setup`, before any event:
+    /// abandoned on floor 1, with nothing cleared, holding the loadout's
+    /// gold and relic.
+    #[must_use]
+    pub const fn with_setup(level: u8, setup: RunSetup) -> Self {
         Self {
             summary: RunSummary {
                 level,
@@ -62,6 +86,11 @@ impl Tally {
                 floor: 1,
                 elites: 0,
                 puzzles: 0,
+                relics: match setup.loadout.relic() {
+                    Some(_) => 1,
+                    None => 0,
+                },
+                gold: setup.loadout.gold(),
             },
             in_elite: false,
         }
@@ -80,6 +109,11 @@ impl Tally {
             RunEvent::PuzzleAnswered { solved: true, .. } => summary.puzzles += 1,
             RunEvent::RunWon => summary.ending = Ending::Won,
             RunEvent::RunLost => summary.ending = Ending::Lost,
+            RunEvent::RelicTaken { .. } => summary.relics = summary.relics.saturating_add(1),
+            RunEvent::GoldEarned { total, .. }
+            | RunEvent::GoldGained { total, .. }
+            | RunEvent::GoldSpent { total, .. }
+            | RunEvent::Bought { gold: total, .. } => summary.gold = *total,
             _ => {}
         }
     }
@@ -94,7 +128,9 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use mineswept_core::{Action, BoardConfig, BoardStatus, Pos, TileView};
-    use mineswept_run::{Encounter, MapPos, Run, RunAction, RunStatus};
+    use mineswept_run::{
+        Encounter, Loadout, MapPos, Relic, Run, RunAction, RunStatus, ShopItem, Stock,
+    };
 
     use super::*;
 
@@ -158,6 +194,8 @@ mod tests {
                 floor: 1,
                 elites: 0,
                 puzzles: 0,
+                relics: 0,
+                gold: 0,
             }
         );
         let events = [cleared(0), entered(1, RoomKind::Elite)];
@@ -191,14 +229,16 @@ mod tests {
         assert_eq!(summary.ending, Ending::Won);
     }
 
-    /// Plays a real run badly: reveals the first hidden tile of each board,
-    /// and moves on to the first reachable room, until the run ends.
-    fn careless_run(seed: u64) -> (Run, Vec<RunEvent>) {
-        let mut run = Run::new(seed);
+    /// Plays a real run simply from `setup`: reveals a tile the solver
+    /// knows is safe, or else the first hidden one, takes the first relic offered, buys what it can,
+    /// chooses each event's first option, and moves on to the first
+    /// reachable room, until the run ends.
+    fn careless_run(seed: u64, setup: RunSetup) -> (Run, Vec<RunEvent>) {
+        let mut run = Run::with_setup(seed, setup);
         let mut events = Vec::new();
         while run.view().status() == RunStatus::InProgress {
             let view = run.view();
-            let hidden = view
+            let reveal = view
                 .board()
                 .filter(|board| {
                     matches!(
@@ -207,28 +247,125 @@ mod tests {
                     )
                 })
                 .and_then(|board| {
-                    board
-                        .tiles()
-                        .find(|(_, tile)| *tile == TileView::Hidden)
-                        .map(|(pos, _)| pos)
+                    let safe = mineswept_solver::analyse(board).safe_tiles().next();
+                    safe.or_else(|| {
+                        board
+                            .tiles()
+                            .find(|(_, tile)| *tile == TileView::Hidden)
+                            .map(|(pos, _)| pos)
+                    })
                 });
-            let next = view.map().reachable().next().expect("a room").column;
+            let offered = view.offer().and_then(|offer| offer.first().copied());
+            let next = view.map().reachable().next().map(|room| room.column);
             // An answered puzzle refuses more reveals: move on instead.
-            let played =
-                hidden.and_then(|pos| run.apply(RunAction::Board(Action::Reveal(pos))).ok());
-            let new = match played {
-                Some(new) => new,
-                None => run.apply(RunAction::Enter(next)).expect("a legal move"),
-            };
+            let tries = reveal
+                .map(|pos| RunAction::Board(Action::Reveal(pos)))
+                .into_iter()
+                .chain(offered.map(RunAction::TakeRelic))
+                .chain(ShopItem::ALL.map(RunAction::Buy))
+                .chain([RunAction::Choose(0)])
+                .chain(next.map(RunAction::Enter));
+            let new = tries
+                .into_iter()
+                .find_map(|action| run.apply(action).ok())
+                .expect("a legal move");
             events.extend(new);
         }
         (run, events)
     }
 
     #[test]
+    fn relic_and_gold_events() {
+        let mut tally = Tally::new(0);
+        tally.observe(&RunEvent::RelicTaken {
+            relic: Relic::Heart,
+        });
+        assert_eq!(tally.summary().relics, 1);
+        tally.observe(&RunEvent::GoldEarned {
+            amount: 12,
+            total: 12,
+        });
+        assert_eq!(tally.summary().gold, 12);
+        tally.observe(&RunEvent::GoldGained {
+            amount: 30,
+            total: 42,
+        });
+        assert_eq!(tally.summary().gold, 42);
+        tally.observe(&RunEvent::GoldSpent {
+            amount: 10,
+            total: 32,
+        });
+        assert_eq!(tally.summary().gold, 32);
+        tally.observe(&RunEvent::Bought {
+            item: ShopItem::Hint,
+            gold: 7,
+            stock: Stock {
+                hints: 0,
+                heals: 1,
+                relic: None,
+                relics: 0,
+            },
+        });
+        assert_eq!(tally.summary().gold, 7);
+        assert_eq!(tally.summary().relics, 1);
+    }
+
+    #[test]
+    fn relics_and_gold_at_the_end() {
+        let scout = RunSetup::with_loadout(Loadout::Scout);
+        let events = [
+            RunEvent::RelicTaken {
+                relic: Relic::Heart,
+            },
+            RunEvent::GoldEarned {
+                amount: 60,
+                total: 60,
+            },
+            RunEvent::RelicTaken {
+                relic: Relic::Purse,
+            },
+            RunEvent::GoldSpent {
+                amount: 15,
+                total: 45,
+            },
+        ];
+        let summary = RunSummary::from_events_with(0, scout, &events);
+        assert_eq!((summary.relics, summary.gold), (3, 45));
+
+        let hoarder = Tally::with_setup(1, RunSetup::with_loadout(Loadout::Hoarder));
+        assert_eq!(
+            (hoarder.summary().relics, hoarder.summary().gold),
+            (0, mineswept_run::HOARDER_GOLD)
+        );
+        assert_eq!(hoarder.summary().level, 1);
+    }
+
+    #[test]
+    fn summary_matches_the_run() {
+        let (mut taken, mut gold) = (0, 0);
+        for loadout in Loadout::ALL {
+            let setup = RunSetup::with_loadout(loadout);
+            for seed in 0..20 {
+                let (run, events) = careless_run(seed, setup);
+                let summary = RunSummary::from_events_with(0, setup, &events);
+                let view = run.view();
+                assert_eq!(
+                    usize::from(summary.relics),
+                    view.relics().len(),
+                    "{loadout:?} seed {seed}"
+                );
+                assert_eq!(summary.gold, view.gold(), "{loadout:?} seed {seed}");
+                taken += view.relics().len() - usize::from(loadout.relic().is_some());
+                gold += view.gold();
+            }
+        }
+        assert!(taken > 0 && gold > 0, "careless runs take relics and gold");
+    }
+
+    #[test]
     fn real_runs() {
         for seed in 0..20 {
-            let (run, events) = careless_run(seed);
+            let (run, events) = careless_run(seed, RunSetup::DEFAULT);
             let summary = RunSummary::from_events(0, &events);
             let view = run.view();
             let ending = match view.status() {
