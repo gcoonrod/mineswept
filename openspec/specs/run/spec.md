@@ -44,7 +44,7 @@ Board actions in a run SHALL be applied to the current room's board, and SHALL p
 - **THEN** the run refuses it with the board's reason, and nothing changes
 
 ### Requirement: Health
-A run SHALL start with 3 health, which is also its maximum; Heart raises both by 1. Each mine revealed SHALL cost 1 health, including each mine revealed by a chord, unless Charm absorbs it, and the run SHALL report the health left. Healing SHALL never go above the maximum. When health reaches 0, the run SHALL be lost.
+A run SHALL start at its maximum health: 3, lowered by the ladder at level 5; Heart raises both by 1. Each mine revealed SHALL cost 1 health, including each mine revealed by a chord, unless Charm absorbs it, and the run SHALL report the health left. Healing SHALL never go above the maximum. When health reaches 0, the run SHALL be lost.
 
 #### Scenario: Mine costs health
 - **WHEN** the player reveals a mine with 3 health left
@@ -130,7 +130,7 @@ The floor table and the elite boards SHALL be tuned so that, in a release build,
 - **THEN** more than half of them end on floors 1 to 4
 
 ### Requirement: Hint charges
-A run SHALL start with 2 hint charges. Using a hint SHALL be a run action that spends one charge, so a replay reproduces every charge spent. It SHALL be refused, spending nothing, when no charges are left or the current room's board is already won. The hint shown is computed from the player's view of the board, outside the run.
+A run SHALL start with the hint charges its loadout gives, 2 for Standard, and none at ladder level 4 and above. Using a hint SHALL be a run action that spends one charge, so a replay reproduces every charge spent. It SHALL be refused, spending nothing, when no charges are left or the current room's board is already won. The hint shown is computed from the player's view of the board, outside the run.
 
 #### Scenario: Spending a charge
 - **WHEN** a hint is used on the first board of a new run
@@ -323,7 +323,7 @@ In a puzzle room, the run view SHALL give the puzzle's board as the current boar
 - **THEN** the puzzle is shown as solved, the answered tile is revealed on its board, and the room is cleared
 
 ### Requirement: Run setup
-A run SHALL be created from a seed and a setup: a relic pool, an event pool and a loadout. The default setup SHALL have every relic, every event and the Standard loadout, and a run created from a seed alone SHALL be the run with the default setup, identical in its map, boards, draws and events to a run created before setups existed. The run view SHALL show the run's setup.
+A run SHALL be created from a seed and a setup: a relic pool, an event pool, a loadout and a ladder level (see the ladder capability). The default setup SHALL have every relic, every event, the Standard loadout and level 0, and a run created from a seed alone SHALL be the run with the default setup, identical in its map, boards, draws and events to a run created before setups existed. The run view SHALL show the run's setup.
 
 #### Scenario: Default setup
 - **WHEN** a run is created from a seed alone, and another from the same seed and the default setup
@@ -332,6 +332,10 @@ A run SHALL be created from a seed and a setup: a relic pool, an event pool and 
 #### Scenario: Setup shown
 - **WHEN** a run is created with the Scout loadout and a relic pool of four relics
 - **THEN** its view shows that loadout and that pool
+
+#### Scenario: Level shown
+- **WHEN** a run is created at level 2
+- **THEN** its view shows level 2
 
 ### Requirement: Relic pools
 Elite offers, shop relic stock, event relic gains and puzzle relic rewards SHALL draw only from relics that are both in the run's relic pool and not owned. With the full pool, every draw SHALL be the same as before pools existed. Whether a shop stocks a relic SHALL still be drawn first, as before, and a shop that would stock one SHALL stock none when no pooled relic is left.

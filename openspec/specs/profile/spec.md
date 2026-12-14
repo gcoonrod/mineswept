@@ -93,7 +93,7 @@ Reading the text a profile was written as SHALL give back an equal profile. Blan
 - **THEN** it reads as the same profile as without them
 
 ### Requirement: Damaged and newer profiles
-Reading SHALL fail with a newer-version error, apart from every other error, when the version is above 2, so that a newer build's file is not overwritten. Reading SHALL fail, naming what disagrees, when the records disagree: more wins than runs, totals that differ from the sums over levels, or a level's best floor outside 1 to the number of floors.
+Reading SHALL fail with a newer-version error, apart from every other error, when the version is above 2, so that a newer build's file is not overwritten. Reading SHALL fail, naming what disagrees, when the records disagree: more wins than runs, totals that differ from the sums over levels, a level's best floor outside 1 to the number of floors, a level above 5, or runs at a level above 0 with no won run at the level below it.
 
 #### Scenario: Newer version
 - **WHEN** text starting `mineswept-profile 3` is read
@@ -102,6 +102,14 @@ Reading SHALL fail with a newer-version error, apart from every other error, whe
 #### Scenario: Records disagree
 - **WHEN** a saved profile has `runs 5` and a single level line with `runs 4`
 - **THEN** reading fails, saying the totals differ from the levels
+
+#### Scenario: Level no win opened
+- **WHEN** a saved profile has runs at level 2 and no won run at level 1
+- **THEN** reading fails, saying a level was played before it was opened
+
+#### Scenario: Level above the ladder
+- **WHEN** a saved profile has a line for level 6
+- **THEN** reading fails, naming the line and saying the level is above the ladder
 
 ### Requirement: Reading version 1 profiles
 Text in format version 1, which has no milestone lines, SHALL still be read. The profile read SHALL have the milestones that follow from its records (Floor 3, Floor 5, Three puzzles, Win) and none of the others. Writing it SHALL give version 2.
