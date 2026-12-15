@@ -1,0 +1,17 @@
+mineswept-replay 1
+board 9,9,10
+seed 21
+agent fallible
+reveal 4,6
+reveal 2,3
+reveal 7,3
+reveal 8,5
+reveal 2,6
+reveal 2,7
+reveal 3,2
+reveal 4,2
+reveal 3,0
+reveal 2,1
+reveal 0,0
+reveal 0,4
+result won

@@ -44,7 +44,15 @@ impl<'a> BoardView<'a> {
         self.board.config().height
     }
 
-    /// Number of mines on the board.
+    /// Whether this is a boss board, whose boss mine counts 2 in the
+    /// numbers. Which mine is the boss stays hidden until the board ends
+    /// ([`GameOver::boss`]).
+    #[must_use]
+    pub const fn is_boss_board(&self) -> bool {
+        self.board.is_boss_board()
+    }
+
+    /// Number of mines on the board, the boss mine included.
     #[must_use]
     pub const fn mine_count(&self) -> u32 {
         self.board.config().mines

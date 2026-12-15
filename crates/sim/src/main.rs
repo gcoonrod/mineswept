@@ -16,8 +16,8 @@ use mineswept_sim::{
 
 const USAGE: &str = "\
 usage:
-  mineswept-sim run    [--agent rules|random|solver|fallible] [--board W,H,M] [--games N] [--seed S] [--no-guess]
-  mineswept-sim play   [--agent rules|random|solver|fallible] [--board W,H,M] --seed S [--out FILE] [--no-guess]
+  mineswept-sim run    [--agent rules|random|solver|fallible] [--board W,H,M] [--games N] [--seed S] [--no-guess|--boss]
+  mineswept-sim play   [--agent rules|random|solver|fallible] [--board W,H,M] --seed S [--out FILE] [--no-guess|--boss]
   mineswept-sim replay FILE
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
                        [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic] [--profile FILE]
@@ -38,6 +38,9 @@ usage:
   --board defaults to 9,9,10 (W wide, H high, M mines)
   --no-guess swaps each board, at its first reveal, for one that can be won
              without guessing, searched from the game's seed
+  --boss     plays boss boards: one mine is the boss, counting 2 in the
+             numbers, and a cleared board is won by marking it; the
+             solver's recommended mark is played, whatever the agent
   --hints    in runs, spends a hint charge instead of each guess while any
              are left, and plays the hint
   --skip-buy in runs, never buys these shop items (comma-separated)
@@ -83,12 +86,12 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "run" => run_command(&Flags::parse(
             rest,
             &["agent", "board", "games", "seed"],
-            &["no-guess"],
+            &["no-guess", "boss"],
         )?),
         "play" => play_command(&Flags::parse(
             rest,
             &["agent", "board", "seed", "out"],
-            &["no-guess"],
+            &["no-guess", "boss"],
         )?),
         "runs" => runs_command(&Flags::parse(
             rest,
@@ -148,11 +151,14 @@ impl Flags {
         Ok(Self(flags))
     }
 
-    fn boards(&self) -> Boards {
-        if self.0.contains_key("no-guess") {
-            Boards::NoGuess
-        } else {
-            Boards::Ordinary
+    fn boards(&self) -> Result<Boards, Failure> {
+        match (self.0.contains_key("no-guess"), self.0.contains_key("boss")) {
+            (true, true) => Err(Failure::Usage(
+                "--boss and --no-guess can't be combined".into(),
+            )),
+            (true, false) => Ok(Boards::NoGuess),
+            (false, true) => Ok(Boards::Boss),
+            (false, false) => Ok(Boards::Ordinary),
         }
     }
 
@@ -234,7 +240,7 @@ fn run_command(flags: &Flags) -> Result<(), Failure> {
         return Err(Failure::Usage("--games must be at least 1".into()));
     }
     let seed = flags.number::<u64>("seed")?.unwrap_or(0);
-    let report = run_batch(agent, config, games, seed, flags.boards())
+    let report = run_batch(agent, config, games, seed, flags.boards()?)
         .map_err(|error| Failure::Usage(error.to_string()))?;
     emit(&report.to_string())
 }
@@ -297,7 +303,7 @@ fn play_command(flags: &Flags) -> Result<(), Failure> {
     let Some(seed) = flags.number::<u64>("seed")? else {
         return Err(Failure::Usage("play needs --seed".into()));
     };
-    let record = play_boards(config, seed, agent.build(seed).as_mut(), flags.boards())
+    let record = play_boards(config, seed, agent.build(seed).as_mut(), flags.boards()?)
         .map_err(|error| Failure::Usage(error.to_string()))?;
     let text = record_text(&record, agent.name());
     match flags.get("out") {

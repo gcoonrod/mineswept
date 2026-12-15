@@ -112,6 +112,47 @@ fn no_guess_boards() {
 }
 
 #[test]
+fn boss_report_lines() {
+    let output = sim(&["run", "--agent", "solver", "--games", "100", "--boss"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    for line in [
+        "lost on the boss",
+        "wrong marks              0",
+        "boss not findable",
+    ] {
+        assert!(out.contains(line), "{out}");
+    }
+
+    let path = temp_file("boss.replay");
+    let played = sim(&[
+        "play",
+        "--boss",
+        "--seed",
+        "3",
+        "--out",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(played.status.code(), Some(0), "{}", stderr(&played));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("\nboss\n"));
+    let replayed = sim(&["replay", path.to_str().unwrap()]);
+    assert_eq!(replayed.status.code(), Some(0), "{}", stderr(&replayed));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn boss_not_with_no_guess() {
+    assert_usage_error(
+        &sim(&["run", "--boss", "--no-guess"]),
+        "--boss and --no-guess can't be combined",
+    );
+    assert_usage_error(
+        &sim(&["play", "--seed", "1", "--no-guess", "--boss"]),
+        "can't be combined",
+    );
+}
+
+#[test]
 fn same_batch_same_output() {
     let args = ["run", "--board", "8,8,10", "--games", "100", "--seed", "9"];
     let (first, second) = (sim(&args), sim(&args));

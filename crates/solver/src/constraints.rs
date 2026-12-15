@@ -11,6 +11,14 @@ pub(crate) enum Cell {
     Number(u8),
     /// A detonated mine, on a board that survives mine hits: a known mine.
     Mine,
+    /// A supposed boss mine: a known mine counting 2 in its neighbours'
+    /// numbers. Never read from a view: the timing spike's naive boss
+    /// analysis supposes it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the naive boss analysis in tests")
+    )]
+    Boss,
 }
 
 /// The parts of a view of a board in progress that the solver uses.
@@ -21,12 +29,18 @@ pub(crate) struct Snapshot {
     pub mines: u32,
     /// Row-major.
     pub cells: Vec<Cell>,
+    /// Whether one of the mines is a boss mine, counting 2 in the numbers.
+    pub boss: bool,
 }
 
 impl Snapshot {
-    /// The snapshot of `view`, or `None` unless the board is in progress.
+    /// The snapshot of `view`, or `None` unless the board is in progress,
+    /// or a boss board waiting for the mark.
     pub fn from_view(view: BoardView<'_>) -> Option<Self> {
-        if view.status() != BoardStatus::InProgress {
+        if !matches!(
+            view.status(),
+            BoardStatus::InProgress | BoardStatus::AwaitingMark
+        ) {
             return None;
         }
         let cells = view
@@ -43,6 +57,7 @@ impl Snapshot {
             height: view.height(),
             mines: view.mine_count(),
             cells,
+            boss: view.is_boss_board(),
         })
     }
 
@@ -86,6 +101,7 @@ impl Snapshot {
             height: u16::try_from(rows.len()).unwrap(),
             mines,
             cells: rows.into_iter().flatten().collect(),
+            boss: false,
         }
     }
 
@@ -164,10 +180,14 @@ impl Problem {
             if vars.is_empty() {
                 continue;
             }
-            let known = snapshot
+            let known: usize = snapshot
                 .neighbours(index)
-                .filter(|&n| snapshot.cells[n] == Cell::Mine)
-                .count();
+                .map(|n| match snapshot.cells[n] {
+                    Cell::Mine => 1,
+                    Cell::Boss => 2,
+                    Cell::Covered | Cell::Number(_) => 0,
+                })
+                .sum();
             for &var in &vars {
                 var_constraints[var].push(constraints.len());
             }
@@ -186,8 +206,14 @@ impl Problem {
             var_constraints,
             interior,
             mines: snapshot.mines.saturating_sub(
-                u32::try_from(snapshot.cells.iter().filter(|&&c| c == Cell::Mine).count())
-                    .unwrap_or(u32::MAX),
+                u32::try_from(
+                    snapshot
+                        .cells
+                        .iter()
+                        .filter(|&&c| matches!(c, Cell::Mine | Cell::Boss))
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
             ),
         }
     }

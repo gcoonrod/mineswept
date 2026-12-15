@@ -44,6 +44,10 @@ pub(crate) struct Solved {
     /// `[k][class]`: whether a layout with `k` mines leaves a tile of the
     /// class safe.
     pub can_safe: Vec<Vec<bool>>,
+    /// What the counts and mine weights were divided by: times this, they
+    /// are the layouts' true weights. The boss analysis uses it to put a
+    /// group's layouts with and without the boss on one scale.
+    pub largest: f64,
 }
 
 /// A group, solved or given up on when the budget ran out.
@@ -235,9 +239,11 @@ pub(crate) fn solve(problem: &Problem, group: &Group, budget: &mut u64) -> Optio
         mine_weight: search.mine_weight,
         can_mine: search.can_mine,
         can_safe: search.can_safe,
+        largest: 1.0,
     };
     let largest = solved.counts.iter().copied().fold(0.0, f64::max);
     if largest > 0.0 {
+        solved.largest = largest;
         for count in &mut solved.counts {
             *count /= largest;
         }
