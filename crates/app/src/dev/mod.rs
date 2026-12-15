@@ -6,6 +6,15 @@
 //! - `MINESWEPT_LOADOUT=standard|scout|hoarder`: every run starts with this
 //!   loadout, with every relic and event
 //! - `MINESWEPT_LEVEL=0..5`: every run is played at this ladder level
+//! - `MINESWEPT_PROFILE=PATH`: read and save the profile at PATH instead of
+//!   the player's
+//!
+//! `MINESWEPT_LOADOUT`, `MINESWEPT_LEVEL` and `MINESWEPT_SCRIPT` skip the
+//! profile screen: every run, restarts included, starts at once with the
+//! overrides' setup, and isn't recorded in the profile (a run at a level the
+//! profile hasn't opened would make the saved file unreadable). A scripted
+//! run without `MINESWEPT_PROFILE` plays a fresh profile that is never saved.
+//!
 //! - `MINESWEPT_PRESENT=vsync|novsync|fifo|immediate|mailbox`: frame presentation
 //! - `MINESWEPT_FPS_CAP=N`: frame-rate cap when vsync is off (default 120)
 //! - `MINESWEPT_NO_GUESS=1`: with single boards, every board is swapped, at
@@ -26,6 +35,7 @@ use mineswept_core::BoardConfig;
 use mineswept_run::{Loadout, MAX_LEVEL, RunSetup};
 
 use crate::config::Settings;
+use crate::saving::Store;
 
 /// The developer tools, built from the environment.
 pub struct DevPlugin {
@@ -42,12 +52,16 @@ impl DevPlugin {
     /// keep the default (an invalid board keeps runs) and are reported as
     /// warnings when the plugin is added; so is the no-guess setting in a
     /// run, which is ignored.
-    pub fn from_env(settings: &mut Settings) -> Self {
-        Self::from_vars(settings, var)
+    pub fn from_env(settings: &mut Settings, store: &mut Store) -> Self {
+        Self::from_vars(settings, store, var)
     }
 
     /// [`Self::from_env`], reading variables through `var`.
-    fn from_vars(settings: &mut Settings, var: impl Fn(&str) -> Option<String>) -> Self {
+    fn from_vars(
+        settings: &mut Settings,
+        store: &mut Store,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let mut warnings = Vec::new();
         if let Some(value) = var("MINESWEPT_SEED") {
             match value.trim().parse() {
@@ -88,6 +102,14 @@ impl DevPlugin {
                     "MINESWEPT_PRESENT={value:?} is not one of vsync, novsync, fifo, immediate, mailbox; using vsync"
                 )),
             }
+        }
+        settings.skip_screen = ["MINESWEPT_LOADOUT", "MINESWEPT_LEVEL", "MINESWEPT_SCRIPT"]
+            .into_iter()
+            .any(|name| var(name).is_some());
+        if let Some(path) = var("MINESWEPT_PROFILE").filter(|path| !path.trim().is_empty()) {
+            *store = Store::File(path.into());
+        } else if var("MINESWEPT_SCRIPT").is_some() {
+            *store = Store::Memory;
         }
         let mut no_guess = false;
         if let Some(value) = var("MINESWEPT_NO_GUESS") {
@@ -244,13 +266,47 @@ mod tests {
 
     /// The settings and plugin from these variables only.
     fn from(vars: &[(&str, &str)]) -> (Settings, DevPlugin) {
+        let (settings, _, plugin) = from_with_store(vars);
+        (settings, plugin)
+    }
+
+    /// The settings, store and plugin from these variables only.
+    fn from_with_store(vars: &[(&str, &str)]) -> (Settings, Store, DevPlugin) {
         let mut settings = Settings::default();
-        let plugin = DevPlugin::from_vars(&mut settings, |name| {
+        let mut store = Store::Unavailable("the player's".into());
+        let plugin = DevPlugin::from_vars(&mut settings, &mut store, |name| {
             vars.iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_owned())
         });
-        (settings, plugin)
+        (settings, store, plugin)
+    }
+
+    #[test]
+    fn overrides_skip_the_screen() {
+        for name in ["MINESWEPT_LOADOUT", "MINESWEPT_LEVEL", "MINESWEPT_SCRIPT"] {
+            assert!(from(&[(name, "x")]).0.skip_screen, "{name}");
+        }
+        assert!(!from(&[("MINESWEPT_SEED", "4")]).0.skip_screen);
+    }
+
+    #[test]
+    fn profile_stores() {
+        let player = Store::Unavailable("the player's".into());
+        assert_eq!(from_with_store(&[]).1, player);
+        assert_eq!(
+            from_with_store(&[("MINESWEPT_PROFILE", "/tmp/p.txt")]).1,
+            Store::File("/tmp/p.txt".into())
+        );
+        assert_eq!(
+            from_with_store(&[("MINESWEPT_SCRIPT", "hud")]).1,
+            Store::Memory
+        );
+        assert_eq!(
+            from_with_store(&[("MINESWEPT_SCRIPT", "hud"), ("MINESWEPT_PROFILE", "p.txt")]).1,
+            Store::File("p.txt".into())
+        );
+        assert_eq!(from_with_store(&[("MINESWEPT_LEVEL", "3")]).1, player);
     }
 
     #[test]

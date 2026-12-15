@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 mineswept-core = { path = "../core" }
+mineswept-meta = { path = "../meta" }
 mineswept-run = { path = "../run" }
 mineswept-solver = { path = "../solver" }
 # 2D board and UI only: leaves out 3D, PBR, glTF and audio.
@@ -19,6 +20,8 @@ getrandom = "0.4"
 # Browsers have no OS randomness; getrandom reaches it through JS instead.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+# The profile is kept in the page's local storage.
+web-sys = { version = "0.3", features = ["Window", "Storage"] }
 
 [features]
 # Developer tools: scripted runs, diagnostics, rendering overrides.

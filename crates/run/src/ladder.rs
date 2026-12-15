@@ -100,6 +100,21 @@ pub const fn starting_hints(loadout: Loadout, level: u8) -> u8 {
     }
 }
 
+/// What `level` adds to the level below it, in words for players. Levels
+/// above [`MAX_LEVEL`] add nothing more.
+#[must_use]
+pub const fn adds(level: u8) -> &'static str {
+    match level {
+        0 => "No modifiers",
+        PRICEY => "Shop prices +25%",
+        CROWDED => "One more elite on every floor after the first",
+        DENSE => "10% more mines on floors 4 to 6",
+        NO_HINTS => "No starting hint charges",
+        FRAIL => "Maximum health 1 lower",
+        _ => "Nothing more",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +160,15 @@ mod tests {
             assert_eq!(starting_hints(loadout, top), 0);
         }
         const { assert!(FRAIL == MAX_LEVEL) };
+    }
+
+    #[test]
+    fn level_words() {
+        assert_eq!(adds(NO_HINTS), "No starting hint charges");
+        let lines: Vec<&str> = (0..=MAX_LEVEL).map(adds).collect();
+        for (level, line) in lines.iter().enumerate() {
+            assert_ne!(*line, "Nothing more", "level {level}");
+            assert_eq!(lines.iter().filter(|other| *other == line).count(), 1);
+        }
     }
 }

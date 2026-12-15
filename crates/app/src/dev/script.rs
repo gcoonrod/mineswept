@@ -33,6 +33,18 @@
 //! - `state`: log whether a board is played (`Playing`), the map is shown
 //!   (`Map`), or the game is over (`GameOver`)
 //! - `shot:PATH`: save a screenshot to PATH and wait until it is written
+//! - `menu`: leave the run for the profile screen, as R does (recording it as
+//!   abandoned if it is recorded and was played), even when an override
+//!   skips the screen
+//! - `loadout:NAME` / `level:N`: click that loadout or ladder level on the
+//!   profile screen, through pointer handling; a locked one is refused and
+//!   the refusal logged, as is a choice with no button
+//! - `start`: click Start on the profile screen
+//!
+//! On the profile screen, `dump` logs what it shows: the loadouts and levels
+//! (`*` chosen, `(locked)`), what the chosen level adds, the records, the
+//! milestones (`[x]` earned) and any note about saving; `state` logs
+//! `Profile`.
 //!
 //! An unknown or malformed step stops the run with an error naming it.
 
@@ -46,7 +58,9 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PrimaryWindow, WindowRef};
 use mineswept_core::{Action, BoardStatus, Pos, TileView};
-use mineswept_run::{Encounter, MapPos, MapTile, Relic, RoomKind, RunView, ShopItem};
+use mineswept_run::{
+    Encounter, Loadout, MAX_LEVEL, MapPos, MapTile, Relic, RoomKind, RunView, ShopItem,
+};
 use mineswept_solver::{HintKind, analyse, hint};
 
 use crate::anim::{EventQueue, RoomPause};
@@ -54,8 +68,10 @@ use crate::game::Game;
 use crate::hud::puzzle_text;
 use crate::map_view::MapRoom;
 use crate::panel::{PanelChoice, PanelRow, option_look};
+use crate::profile_screen::{Choice, Pick, Screen};
+use crate::saving::Saved;
 use crate::view::{Shown, Tile, TileIndex};
-use crate::{AppState, ChooseRoom, PlayerAction};
+use crate::{AppState, ChooseRoom, LeaveRun, PlayerAction};
 
 /// Keys a script can press; released again on the next frame.
 const SCRIPT_KEYS: [KeyCode; 2] = [KeyCode::KeyR, KeyCode::KeyH];
@@ -77,6 +93,9 @@ enum Op {
     PointerMoveRoom(usize),
     /// Move the pointer to this choice's row in the panel.
     PointerMovePanel(PanelChoice),
+    /// Move the pointer to this button on the profile screen.
+    PointerMovePick(Pick),
+    Menu,
     PointerPress(PointerButton),
     PointerRelease(PointerButton),
     PressKey(KeyCode),
@@ -146,6 +165,28 @@ fn parse_step(token: &str) -> Option<Vec<Op>> {
     if let Some(column) = token.strip_prefix("enter:") {
         return Some(vec![Op::Enter(column.parse().ok()?)]);
     }
+    let pick = if let Some(name) = token.strip_prefix("loadout:") {
+        let loadout = Loadout::ALL
+            .into_iter()
+            .find(|loadout| loadout.name().eq_ignore_ascii_case(name))?;
+        Some(Pick::Loadout(loadout))
+    } else if let Some(level) = token.strip_prefix("level:") {
+        Some(Pick::Level(
+            level.parse().ok().filter(|&level| level <= MAX_LEVEL)?,
+        ))
+    } else if token == "start" {
+        Some(Pick::Start)
+    } else {
+        None
+    };
+    if let Some(pick) = pick {
+        let button = PointerButton::Primary;
+        return Some(vec![
+            Op::PointerMovePick(pick),
+            Op::PointerPress(button),
+            Op::PointerRelease(button),
+        ]);
+    }
     let choice = if let Some(n) = token.strip_prefix("choose:") {
         let n: usize = n.parse().ok()?;
         Some(PanelChoice::Choose(n.checked_sub(1)?))
@@ -182,6 +223,7 @@ fn parse_step(token: &str) -> Option<Vec<Op>> {
     }
     match token {
         "solve" => return Some(vec![Op::Solve]),
+        "menu" => return Some(vec![Op::Menu]),
         "key:r" => return Some(vec![Op::PressKey(KeyCode::KeyR)]),
         "key:h" => return Some(vec![Op::PressKey(KeyCode::KeyH)]),
         "dump" => return Some(vec![Op::Dump]),
@@ -223,6 +265,17 @@ struct Inspect<'w, 's> {
     ui_texts: Query<'w, 's, &'static Text>,
     game: Res<'w, Game>,
     pause: Res<'w, RoomPause>,
+    picks: Query<
+        'w,
+        's,
+        (
+            &'static Pick,
+            &'static UiGlobalTransform,
+            &'static ComputedNode,
+        ),
+    >,
+    saved: Res<'w, Saved>,
+    choice: Res<'w, Choice>,
 }
 
 /// The map as the player sees it, as text: see the module docs.
@@ -379,6 +432,7 @@ fn run_script(
     mut pointer_input: MessageWriter<PointerInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut exit: MessageWriter<AppExit>,
+    mut leave: MessageWriter<LeaveRun>,
     mut commands: Commands,
     inspect: Inspect,
 ) {
@@ -391,6 +445,9 @@ fn run_script(
         ui_texts,
         game,
         pause,
+        picks,
+        saved,
+        choice,
     } = inspect;
     for key in SCRIPT_KEYS {
         keys.release(key);
@@ -452,6 +509,25 @@ fn run_script(
             let skipped = script.ops.len().min(2);
             script.ops.drain(..skipped);
         }
+        Op::Menu => {
+            leave.write(LeaveRun);
+        }
+        Op::PointerMovePick(pick) => {
+            // A UI node's transform is its centre, in physical pixels.
+            let button = picks
+                .iter()
+                .find(|(button, _, _)| **button == pick)
+                .map(|(_, transform, node)| transform.translation * node.inverse_scale_factor());
+            if let Some(screen) = button {
+                let delta = screen - script.pointer;
+                script.pointer = screen;
+                send(screen, PointerAction::Move { delta });
+            } else {
+                info!("script: refused {pick:?}: no button for it on screen");
+                let skipped = script.ops.len().min(2);
+                script.ops.drain(..skipped);
+            }
+        }
         Op::PointerMove(_) | Op::PointerMoveRoom(_) | Op::PointerMovePanel(_) => {
             let target = match op {
                 Op::PointerMove(pos) => index.get(pos),
@@ -501,6 +577,10 @@ fn run_script(
                 script.ops.push_front(Op::AwaitFile(path));
                 script.wait = 0.05;
             }
+        }
+        Op::Dump if *state.get() == AppState::Profile => {
+            let screen = Screen::of(&saved.profile, *choice, saved.note.as_deref());
+            info!("profile screen:\n{}", screen.text());
         }
         Op::Dump if *state.get() == AppState::Map => {
             if let Some(run) = game.run_view() {
@@ -574,6 +654,32 @@ mod tests {
                 Op::LogState
             ])
         );
+    }
+
+    #[test]
+    fn profile_screen_steps() {
+        let click = PointerButton::Primary;
+        let clicked = |pick| {
+            vec![
+                Op::PointerMovePick(pick),
+                Op::PointerPress(click),
+                Op::PointerRelease(click),
+            ]
+        };
+        assert_eq!(parse_script("menu"), Ok(vec![Op::Menu]));
+        assert_eq!(
+            parse_script("loadout:scout"),
+            Ok(clicked(Pick::Loadout(Loadout::Scout)))
+        );
+        assert_eq!(
+            parse_script("loadout:Hoarder"),
+            Ok(clicked(Pick::Loadout(Loadout::Hoarder)))
+        );
+        assert_eq!(parse_script("level:5"), Ok(clicked(Pick::Level(5))));
+        assert_eq!(parse_script("start"), Ok(clicked(Pick::Start)));
+        assert!(parse_script("loadout:knight").is_err());
+        assert!(parse_script("level:6").is_err());
+        assert!(parse_script("level:x").is_err());
     }
 
     #[test]

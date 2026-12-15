@@ -96,7 +96,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<EventQueue>()
         .init_resource::<RoomPause>()
         .add_systems(Update, (play_events, end_room_pause, animate_pops).chain())
-        .add_systems(OnEnter(AppState::Map), despawn_board);
+        .add_systems(OnEnter(AppState::Map), despawn_board)
+        .add_systems(OnEnter(AppState::Profile), despawn_board);
 }
 
 /// What playing one event asks of the screen flow.
