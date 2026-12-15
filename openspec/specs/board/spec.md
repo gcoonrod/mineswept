@@ -44,7 +44,7 @@ Mine placement SHALL depend only on the configuration, the seed and the first re
 - **THEN** their mine layouts differ
 
 ### Requirement: Adjacency numbers
-Every revealed safe tile SHALL show the number of mines among its up to 8 neighbours.
+Every revealed safe tile SHALL show the number of mines among its up to 8 neighbours. On a boss board the boss mine counts 2 (see boss-board).
 
 #### Scenario: Number shown on reveal
 - **WHEN** a safe tile with exactly 3 neighbouring mines is revealed
@@ -110,10 +110,10 @@ On an ordinary board, revealing a mine SHALL end the game as lost. The board SHA
 - **THEN** a mine-hit event names that tile, the status becomes "lost", and the game-over details list all mines and incorrect flags
 
 ### Requirement: Winning
-The game SHALL be won as soon as every safe tile is revealed, whether or not mines are flagged.
+The game SHALL be won as soon as every safe tile is revealed, whether or not mines are flagged. A boss board instead waits for the boss mark when every safe tile is revealed, and is won by a right mark (see boss-board).
 
 #### Scenario: Last safe tile
-- **WHEN** the player reveals the last hidden safe tile
+- **WHEN** the player reveals the last hidden safe tile of an ordinary board
 - **THEN** the status becomes "won" and a game-won event is emitted
 
 ### Requirement: Finished games accept no actions
@@ -124,7 +124,7 @@ After the game is won or lost, every action SHALL be rejected without changing t
 - **THEN** the action is rejected and the board is unchanged
 
 ### Requirement: Action and event interface
-All play SHALL go through one operation that takes an action (reveal, toggle flag, chord) and returns either the ordered list of events it caused or a rejection reason. A rejected action MUST NOT change the board.
+All play SHALL go through one operation that takes an action (reveal, toggle flag, chord, or on a boss board the boss mark) and returns either the ordered list of events it caused or a rejection reason. A rejected action MUST NOT change the board.
 
 #### Scenario: Ordered events
 - **WHEN** an action reveals several tiles and wins the game
