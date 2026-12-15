@@ -7,19 +7,19 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.5 (encounters) and v0.6 (meta-progression): runs on desktop and in the browser, descending six
+v0.6 (meta-progression): runs on desktop and in the browser, descending six
 floors of a fogged dungeon map, with health, elite rooms, and danger numbers
 and scouted rooms to read the way ahead. Rooms pay gold to spend in shops on
 healing, hint charges and relics, lasting effects that elite rooms also
 offer. Each middle floor has an encounter room: a rest, a treasure, a
 one-off event offering a trade, or a small puzzle with one safe tile to
-find. v0.6 (meta-progression) adds a profile, saved on desktop and in the
-browser: runs earn milestones that unlock relics, events and the Scout and
-Hoarder loadouts, and wins open a five-level difficulty ladder, all chosen
-on a profile screen before each run. A minesweeper solver gives hints and
-checks every puzzle, and a headless simulator plays seeded boards and whole
-runs; the floors, the economy, the encounters and the ladder are tuned with
-it. The
+find. A profile, saved on desktop and in the browser, carries progress
+between runs: runs earn milestones that unlock relics, events and the Scout
+and Hoarder loadouts, and wins open a five-level difficulty ladder, all
+chosen on a profile screen before each run. A minesweeper solver gives hints
+and checks every puzzle, and a headless simulator plays seeded boards and
+whole runs; the floors, the economy, the encounters and the ladder are tuned
+with it. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
