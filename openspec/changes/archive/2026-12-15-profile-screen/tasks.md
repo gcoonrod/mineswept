@@ -94,4 +94,4 @@
 
 ## 8. Workflow follow-up
 
-- [ ] 8.1 Push `feature/profile-screen` and open a pull request into `develop`, once the user approves. After the merge, archive the change: create the new `profile-screen` and `profile-saving` main specs by hand, and sync the `run-view`, `dev-tools` and `ladder` deltas.
+- [x] 8.1 Push `feature/profile-screen` and open a pull request into `develop`, once the user approves. After the merge, archive the change: create the new `profile-screen` and `profile-saving` main specs by hand, and sync the `run-view`, `dev-tools` and `ladder` deltas.
