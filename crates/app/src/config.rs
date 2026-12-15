@@ -18,8 +18,12 @@ pub struct Settings {
     pub first_seed: u64,
     /// How frames are presented to the window.
     pub present_mode: PresentMode,
-    /// The pools and loadout every run starts from, restarts included.
+    /// The setup of runs started without the profile screen: by developer
+    /// overrides.
     pub setup: RunSetup,
+    /// Whether runs start at once with `setup`, skipping the profile screen
+    /// and unrecorded: a developer option.
+    pub skip_screen: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +33,7 @@ impl Default for Settings {
             first_seed: fresh_seed(),
             present_mode: PresentMode::AutoVsync,
             setup: RunSetup::DEFAULT,
+            skip_screen: false,
         }
     }
 }

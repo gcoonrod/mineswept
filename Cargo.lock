@@ -3605,8 +3605,10 @@ dependencies = [
  "bevy",
  "getrandom",
  "mineswept-core",
+ "mineswept-meta",
  "mineswept-run",
  "mineswept-solver",
+ "web-sys",
 ]
 
 [[package]]

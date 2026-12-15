@@ -5,6 +5,8 @@ use mineswept_run::{Gain, MapTile, PuzzleView, Relic, RoomKind, RunView};
 
 use crate::game::Game;
 use crate::hint::{Hints, hint_text};
+use crate::profile_screen::unlock_names;
+use crate::saving::LastRecord;
 use crate::{AppState, Outcome};
 
 #[derive(Component)]
@@ -48,6 +50,8 @@ pub struct RunLine<'a> {
     pub relics: &'a [Relic],
     /// The open puzzle, in a puzzle room.
     pub puzzle: Option<PuzzleView>,
+    /// The ladder level.
+    pub level: u8,
 }
 
 impl<'a> RunLine<'a> {
@@ -69,6 +73,7 @@ impl<'a> RunLine<'a> {
             elite,
             relics: run.relics(),
             puzzle: run.puzzle(),
+            level: run.setup().level,
         }
     }
 }
@@ -113,24 +118,31 @@ pub fn hud_text(
     hints: u32,
     seed: u64,
 ) -> String {
+    if state == AppState::Profile {
+        return String::new();
+    }
     let Some(run) = run else {
         let status = match state {
             AppState::GameOver => "over",
-            AppState::Playing | AppState::Map => "playing",
+            AppState::Playing | AppState::Map | AppState::Profile => "playing",
         };
         return format!("Mines {mines}   Flags {flags}   Hints {hints}   Seed {seed}   ({status})");
     };
     let (floor, floors, health, gold) = (run.floor, run.floors, run.health, run.gold);
     let (charges, max) = (run.hints, run.max_health);
+    let level = match run.level {
+        0 => String::new(),
+        level => format!("   Level {level}"),
+    };
     let mut text = if state == AppState::Map {
         format!(
-            "Floor {floor}/{floors} cleared   Health {health}/{max}   Gold {gold}   Hints {charges}   Seed {seed}\n\
+            "Floor {floor}/{floors} cleared{level}   Health {health}/{max}   Gold {gold}   Hints {charges}   Seed {seed}\n\
              Choose a room on floor {}",
             floor + 1
         )
     } else {
         let mut text = format!(
-            "Floor {floor}/{floors}   Health {health}/{max}   Gold {gold}   Mines {mines}   Flags {flags}   Hints {charges}   Seed {seed}"
+            "Floor {floor}/{floors}{level}   Health {health}/{max}   Gold {gold}   Mines {mines}   Flags {flags}   Hints {charges}   Seed {seed}"
         );
         if run.elite {
             text.push_str("   Elite");
@@ -177,18 +189,45 @@ fn update_counters(
 }
 
 /// The banner shown at the end of a run or single board.
-pub fn banner_text(in_run: bool, won: bool) -> &'static str {
-    match (in_run, won) {
-        (true, true) => "Dungeon cleared!  Press R for a new run",
-        (true, false) => "Out of health.  Press R for a new run",
+///
+/// In a run, the milestones it earned and the level it opened (`last`)
+/// come first, a line each.
+pub fn banner_text(in_run: bool, won: bool, last: &LastRecord) -> String {
+    let end = match (in_run, won) {
+        (true, true) => "Dungeon cleared!  Press R to continue",
+        (true, false) => "Out of health.  Press R to continue",
         (false, true) => "Board cleared!  Press R for a new board",
         (false, false) => "Boom.  Press R to try again",
+    };
+    if !in_run {
+        return end.to_owned();
     }
+    let mut lines: Vec<String> = last
+        .milestones
+        .iter()
+        .map(|&milestone| {
+            format!(
+                "New: {}: unlocks {}",
+                milestone.title(),
+                unlock_names(milestone)
+            )
+        })
+        .collect();
+    if let Some(level) = last.opened {
+        lines.push(format!("Level {level} is open"));
+    }
+    lines.push(end.to_owned());
+    lines.join("\n")
 }
 
 /// Despawned automatically when the state leaves `GameOver`.
-fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>, game: Res<Game>) {
-    let message = banner_text(game.run_view().is_some(), outcome.0 == Some(true));
+fn spawn_banner(
+    mut commands: Commands,
+    outcome: Res<Outcome>,
+    game: Res<Game>,
+    last: Res<LastRecord>,
+) {
+    let message = banner_text(game.run_view().is_some(), outcome.0 == Some(true), &last);
     commands.spawn((
         DespawnOnExit(AppState::GameOver),
         Text::new(message),
@@ -196,10 +235,13 @@ fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>, game: Res<Game>) 
         TextColor(Color::WHITE),
         Node {
             position_type: PositionType::Absolute,
-            bottom: px(18),
-            left: px(14),
+            bottom: px(12),
+            left: px(8),
+            padding: UiRect::axes(px(6), px(4)),
             ..default()
         },
+        // Dark backing, so the banner reads over a large board.
+        BackgroundColor(crate::view::BACKGROUND.with_alpha(0.88)),
     ));
 }
 
@@ -217,6 +259,7 @@ mod tests {
         elite: false,
         relics: &[],
         puzzle: None,
+        level: 0,
     };
 
     #[test]
@@ -327,10 +370,60 @@ mod tests {
 
     #[test]
     fn banners() {
-        assert!(banner_text(true, true).starts_with("Dungeon cleared!"));
-        assert!(banner_text(true, false).starts_with("Out of health."));
-        assert!(banner_text(true, false).contains("new run"));
-        assert!(banner_text(false, true).starts_with("Board cleared!"));
-        assert!(banner_text(false, false).starts_with("Boom."));
+        let none = LastRecord::default();
+        assert_eq!(
+            banner_text(true, true, &none),
+            "Dungeon cleared!  Press R to continue"
+        );
+        assert_eq!(
+            banner_text(true, false, &none),
+            "Out of health.  Press R to continue"
+        );
+        assert!(banner_text(false, true, &none).starts_with("Board cleared!"));
+        assert!(banner_text(false, false, &none).starts_with("Boom."));
+    }
+
+    #[test]
+    fn new_milestone_and_level_opened() {
+        use mineswept_meta::Milestone;
+        let floor_3 = LastRecord {
+            milestones: vec![Milestone::Floor3],
+            opened: None,
+        };
+        assert_eq!(
+            banner_text(true, false, &floor_3),
+            "New: Reach floor 3: unlocks Spyglass\nOut of health.  Press R to continue"
+        );
+        let won = LastRecord {
+            milestones: vec![Milestone::Win],
+            opened: Some(1),
+        };
+        assert_eq!(
+            banner_text(true, true, &won),
+            "New: Win a run: unlocks Lantern\nLevel 1 is open\nDungeon cleared!  Press R to continue"
+        );
+        // Single boards earn nothing.
+        assert_eq!(
+            banner_text(false, true, &won),
+            "Board cleared!  Press R for a new board"
+        );
+    }
+
+    #[test]
+    fn ladder_level() {
+        let line = RunLine { level: 2, ..ROOM };
+        let room = hud_text(Some(line), AppState::Playing, 12, 3, 9, 42);
+        assert!(
+            room.starts_with("Floor 2/6   Level 2   Health 2/3"),
+            "{room}"
+        );
+        let map = hud_text(Some(line), AppState::Map, 12, 3, 9, 42);
+        assert!(
+            map.starts_with("Floor 2/6 cleared   Level 2   Health"),
+            "{map}"
+        );
+        let plain = hud_text(Some(ROOM), AppState::Playing, 12, 3, 9, 42);
+        assert!(!plain.contains("Level"), "{plain}");
+        assert_eq!(hud_text(Some(ROOM), AppState::Profile, 12, 3, 9, 42), "");
     }
 }
