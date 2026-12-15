@@ -107,7 +107,7 @@
 - [x] 6.2 Run `scripts/ci.sh` and the release target tests, and record the results here.
 
   `scripts/ci.sh`: all checks passed (fmt, clippy for the player and dev builds, tests, docs, wasm32). Release targets (`cargo test --release --workspace --exclude mineswept-app -- --ignored`, the timing spike apart): all 7 simulator targets pass, the 6 existing ones unchanged and "Solver on boss boards" new, in 2 min 41 s.
-- [ ] 6.3 Push `feature/boss-board` and open a pull request into `develop`, with approval.
+- [x] 6.3 Push `feature/boss-board` and open a pull request into `develop`, with approval.
 
 ## Workflow follow-up
 
