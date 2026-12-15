@@ -12,6 +12,9 @@ pub enum BoardStatus {
     NotStarted,
     /// Mines are placed and the game is being played.
     InProgress,
+    /// A boss board whose every safe tile is revealed: it waits for the
+    /// boss mark ([`Action::MarkBoss`]), which wins or loses it.
+    AwaitingMark,
     /// Every safe tile was revealed.
     Won,
     /// A mine was revealed.
@@ -46,6 +49,23 @@ pub struct GameOver {
     pub mines: Vec<Pos>,
     /// Every flag on a safe tile, in row-major order.
     pub wrong_flags: Vec<Pos>,
+    /// On a boss board, the boss mine.
+    pub boss: Option<Pos>,
+    /// On a boss board that was marked, the tile marked.
+    pub mark: Option<Pos>,
+}
+
+/// Mixed into a boss board's seed to draw its boss mine, so the draw can
+/// never move the mines.
+const BOSS_SALT: u64 = 0x424F_5353_5F4D_494E;
+
+/// The boss of a boss board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Boss {
+    /// The boss mine's tile index, once the first reveal has placed it.
+    tile: Option<usize>,
+    /// Whether it was drawn from the findable mines.
+    findable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +109,7 @@ pub struct Board {
     mine_hits: MineHits,
     mines_hit: u32,
     game_over: Option<GameOver>,
+    boss: Option<Boss>,
 }
 
 impl Board {
@@ -154,7 +175,59 @@ impl Board {
             mine_hits,
             mines_hit: 0,
             game_over: None,
+            boss: None,
         })
+    }
+
+    /// Creates a boss board: an ordinary board, with the same mines for the
+    /// same seed and first reveal, one of which the first reveal makes the
+    /// boss mine.
+    ///
+    /// The boss mine counts 2 in its neighbours' numbers, and revealing it
+    /// loses the board even when mine hits are survived. Revealing the last
+    /// safe tile doesn't win the board: it waits for the boss mark
+    /// ([`BoardStatus::AwaitingMark`]), and [`Action::MarkBoss`] then wins
+    /// it on the boss mine and loses it anywhere else.
+    ///
+    /// The boss is drawn from the mines that can be told apart once every
+    /// safe tile is revealed: those with at least one safe neighbour, and
+    /// safe neighbours that no other mine has. See
+    /// [`Board::boss_findable`].
+    ///
+    /// ```
+    /// use mineswept_core::{Action, Board, BoardConfig, BoardStatus, MineHits, Pos};
+    ///
+    /// let config = BoardConfig::new(9, 9, 10);
+    /// let mut boss = Board::with_boss(config, 42, MineHits::Survive).unwrap();
+    /// let mut plain = Board::new(config, 42).unwrap();
+    /// boss.apply(Action::Reveal(Pos::new(4, 4))).unwrap();
+    /// plain.apply(Action::Reveal(Pos::new(4, 4))).unwrap();
+    ///
+    /// // The same mines as the ordinary board.
+    /// for (pos, _) in plain.view().tiles() {
+    ///     assert_eq!(boss.mine_at(pos), plain.mine_at(pos));
+    /// }
+    /// assert!(boss.view().is_boss_board());
+    /// assert_eq!(boss.boss_findable(), Some(true));
+    /// // The mark is refused until every safe tile is revealed.
+    /// assert!(boss.apply(Action::MarkBoss(Pos::new(0, 0))).is_err());
+    /// # let _ = BoardStatus::AwaitingMark;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfigError`] when `config` is not a playable board.
+    pub fn with_boss(
+        config: BoardConfig,
+        seed: u64,
+        mine_hits: MineHits,
+    ) -> Result<Self, ConfigError> {
+        let mut board = Self::with_mine_hits(config, seed, mine_hits)?;
+        board.boss = Some(Boss {
+            tile: None,
+            findable: false,
+        });
+        Ok(board)
     }
 
     /// The configuration this board was created with.
@@ -179,6 +252,23 @@ impl Board {
     #[must_use]
     pub const fn status(&self) -> BoardStatus {
         self.status
+    }
+
+    /// Whether this is a boss board ([`Board::with_boss`]).
+    #[must_use]
+    pub const fn is_boss_board(&self) -> bool {
+        self.boss.is_some()
+    }
+
+    /// On a boss board whose mines are placed, whether its boss mine was
+    /// drawn from the findable mines: those that the numbers single out once
+    /// every safe tile is revealed. `None` on an ordinary board, and before
+    /// the first reveal.
+    #[must_use]
+    pub fn boss_findable(&self) -> Option<bool> {
+        self.boss
+            .filter(|boss| boss.tile.is_some())
+            .map(|boss| boss.findable)
     }
 
     /// Whether `pos` holds a mine, for the code that owns the board, such as
@@ -249,10 +339,19 @@ impl Board {
         if self.status.is_finished() {
             return Err(Rejection::GameOver);
         }
+        if self.status == BoardStatus::AwaitingMark {
+            return match action {
+                Action::MarkBoss(pos) => self.mark_boss(pos),
+                Action::Reveal(_) | Action::ToggleFlag(_) | Action::Chord(_) => {
+                    Err(Rejection::AwaitingMark)
+                }
+            };
+        }
         match action {
             Action::Reveal(pos) => self.reveal(pos),
             Action::ToggleFlag(pos) => self.toggle_flag(pos),
             Action::Chord(pos) => self.chord(pos),
+            Action::MarkBoss(_) => Err(Rejection::NotAwaitingMark),
         }
     }
 
@@ -351,7 +450,10 @@ impl Board {
         let start_index = self.index_unchecked(start);
         if self.tiles[start_index].mine {
             self.tiles[start_index].cover = Cover::Revealed;
+            let boss = self.boss_tile() == Some(start_index);
             match self.mine_hits {
+                // The boss mine loses the board, whatever mine hits do.
+                _ if boss => self.lose(start, events),
                 MineHits::Lose => self.lose(start, events),
                 MineHits::Survive => {
                     self.mines_hit += 1;
@@ -391,7 +493,7 @@ impl Board {
 
     fn lose(&mut self, hit: Pos, events: &mut Vec<GameEvent>) {
         self.status = BoardStatus::Lost;
-        let details = self.finish(Some(hit));
+        let details = self.finish(Some(hit), None);
         events.push(GameEvent::MineHit { pos: hit });
         events.push(GameEvent::GameLost {
             mines: details.mines.clone(),
@@ -404,13 +506,45 @@ impl Board {
         if self.status == BoardStatus::InProgress
             && self.revealed_safe == self.config.tile_count() - self.config.mines
         {
-            self.status = BoardStatus::Won;
-            self.game_over = Some(self.finish(None));
-            events.push(GameEvent::GameWon);
+            if self.boss.is_some() {
+                self.status = BoardStatus::AwaitingMark;
+                events.push(GameEvent::AwaitingMark);
+            } else {
+                self.status = BoardStatus::Won;
+                self.game_over = Some(self.finish(None, None));
+                events.push(GameEvent::GameWon);
+            }
         }
     }
 
-    fn finish(&self, hit: Option<Pos>) -> GameOver {
+    /// The boss mark, on a boss board waiting for it.
+    fn mark_boss(&mut self, pos: Pos) -> Result<Vec<GameEvent>, Rejection> {
+        let index = self.index(pos)?;
+        if self.tiles[index].cover == Cover::Revealed {
+            return Err(Rejection::AlreadyRevealed(pos));
+        }
+        let right = self.boss_tile() == Some(index);
+        let details = self.finish(None, Some(pos));
+        let mut events = vec![GameEvent::BossMarked { pos, right }];
+        if right {
+            self.status = BoardStatus::Won;
+            events.push(GameEvent::GameWon);
+        } else {
+            self.status = BoardStatus::Lost;
+            events.push(GameEvent::GameLost {
+                mines: details.mines.clone(),
+                wrong_flags: details.wrong_flags.clone(),
+            });
+        }
+        self.game_over = Some(details);
+        Ok(events)
+    }
+
+    fn boss_tile(&self) -> Option<usize> {
+        self.boss.and_then(|boss| boss.tile)
+    }
+
+    fn finish(&self, hit: Option<Pos>, mark: Option<Pos>) -> GameOver {
         let mut mines = Vec::new();
         let mut wrong_flags = Vec::new();
         for (index, tile) in self.tiles.iter().enumerate() {
@@ -425,6 +559,8 @@ impl Board {
             hit,
             mines,
             wrong_flags,
+            boss: self.boss_tile().map(|index| self.pos_of(index)),
+            mark,
         }
     }
 
@@ -449,6 +585,55 @@ impl Board {
             self.tiles[index].mine = true;
         }
         self.compute_adjacency();
+        if self.boss.is_some() {
+            self.draw_boss();
+        }
+    }
+
+    /// Makes one mine the boss mine, and counts it twice in its neighbours'
+    /// numbers. It is drawn from the findable mines when there are any: a
+    /// mine is findable when it has a safe neighbour, and no other mine has
+    /// the same safe neighbours. Once every safe tile is revealed, a number
+    /// exceeds its count of covered neighbours exactly when it touches the
+    /// boss, so a findable boss is the only mine touching just those numbers.
+    fn draw_boss(&mut self) {
+        let mines: Vec<usize> = (0..self.tiles.len())
+            .filter(|&index| self.tiles[index].mine)
+            .collect();
+        let safe_neighbours: Vec<Vec<usize>> = mines
+            .iter()
+            .map(|&mine| {
+                self.neighbours(self.pos_of(mine))
+                    .map(|pos| self.index_unchecked(pos))
+                    .filter(|&index| !self.tiles[index].mine)
+                    .collect()
+            })
+            .collect();
+        let findable: Vec<usize> = (0..mines.len())
+            .filter(|&i| {
+                !safe_neighbours[i].is_empty()
+                    && safe_neighbours
+                        .iter()
+                        .enumerate()
+                        .all(|(j, other)| j == i || *other != safe_neighbours[i])
+            })
+            .map(|i| mines[i])
+            .collect();
+        let found = !findable.is_empty();
+        let pool = if found { findable } else { mines };
+        let mut rng = GameRng::new(self.seed ^ BOSS_SALT);
+        let len = u64::try_from(pool.len()).expect("tile count fits in u64");
+        let drawn = usize::try_from(rng.below(len)).expect("drawn below a usize");
+        let boss = pool[drawn];
+        let neighbours: Vec<Pos> = self.neighbours(self.pos_of(boss)).collect();
+        for pos in neighbours {
+            let index = self.index_unchecked(pos);
+            self.tiles[index].adjacent += 1;
+        }
+        self.boss = Some(Boss {
+            tile: Some(boss),
+            findable: found,
+        });
     }
 
     fn compute_adjacency(&mut self) {
@@ -525,6 +710,37 @@ impl Board {
     }
 
     /// Test-only: whether `pos` holds a mine.
+    /// A boss board with mines at `mines`, the boss at `boss` (one of
+    /// them), in progress.
+    #[cfg(test)]
+    pub(crate) fn boss_layout(
+        width: u16,
+        height: u16,
+        mines: &[Pos],
+        boss: Pos,
+        mine_hits: MineHits,
+    ) -> Self {
+        let mut board = Self::from_layout(width, height, mines);
+        board.mine_hits = mine_hits;
+        let index = board.index(boss).expect("the boss is in bounds");
+        assert!(board.tiles[index].mine, "the boss must be one of the mines");
+        let neighbours: Vec<Pos> = board.neighbours(boss).collect();
+        for pos in neighbours {
+            let other = board.index_unchecked(pos);
+            board.tiles[other].adjacent += 1;
+        }
+        board.boss = Some(Boss {
+            tile: Some(index),
+            findable: true,
+        });
+        board
+    }
+
+    #[cfg(test)]
+    pub(crate) fn boss_pos(&self) -> Option<Pos> {
+        self.boss_tile().map(|index| self.pos_of(index))
+    }
+
     #[cfg(test)]
     pub(crate) fn is_mine(&self, pos: Pos) -> bool {
         self.tiles[self.index_unchecked(pos)].mine

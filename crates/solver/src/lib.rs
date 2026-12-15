@@ -12,6 +12,13 @@
 //! [`find_no_guess`] uses the solver to find no-guess boards: seeds whose
 //! board can be won from the first reveal without a single guess.
 //!
+//! On a boss board one mine is the boss, counting 2 in the numbers around
+//! it. The analysis then counts layouts of the mines and the boss together:
+//! mine knowledge as before, and [`Analysis::boss_chance`] for each covered
+//! tile's chance of being the boss, with [`Analysis::boss`] when the view
+//! proves it. Once the board is cleared and waits for the boss mark,
+//! [`Analysis::recommend`] recommends the mark.
+//!
 //! Flags are not trusted: a flagged tile is analysed like any other covered
 //! tile, because a player's flag may be wrong.
 //!
@@ -21,12 +28,18 @@
 
 #![forbid(unsafe_code)]
 
+mod boss;
 mod combine;
 mod constraints;
 mod generate;
 mod hint;
 mod recommend;
 mod search;
+
+#[cfg(test)]
+mod boss_spike;
+#[cfg(test)]
+mod boss_tests;
 
 #[cfg(test)]
 mod brute;
@@ -71,6 +84,11 @@ pub struct Analysis {
     /// One entry per tile, row-major; `None` for uncovered tiles and for
     /// boards that are not in progress.
     tiles: Vec<Option<Knowledge>>,
+    /// On a boss board, each covered tile's chance of being the boss,
+    /// row-major; empty for an ordinary board.
+    boss: Vec<Option<f64>>,
+    /// The tile every consistent layout makes the boss, if one does.
+    proven_boss: Option<usize>,
     exact: bool,
 }
 
@@ -105,12 +123,17 @@ pub struct Analysis {
 #[must_use]
 pub fn analyse(view: BoardView<'_>) -> Analysis {
     match Snapshot::from_view(view) {
-        Some(snapshot) => analyse_snapshot(&snapshot, SEARCH_BUDGET),
+        Some(snapshot) => Analysis {
+            status: view.status(),
+            ..analyse_snapshot(&snapshot, SEARCH_BUDGET)
+        },
         None => Analysis {
             width: view.width(),
             height: view.height(),
             status: view.status(),
             tiles: vec![None; usize::from(view.width()) * usize::from(view.height())],
+            boss: Vec::new(),
+            proven_boss: None,
             exact: true,
         },
     }
@@ -119,6 +142,9 @@ pub fn analyse(view: BoardView<'_>) -> Analysis {
 /// Analyses a board in progress with the given search budget.
 pub(crate) fn analyse_snapshot(snapshot: &Snapshot, budget: u64) -> Analysis {
     let problem = Problem::new(snapshot);
+    if snapshot.boss {
+        return analyse_boss(snapshot, &problem, budget);
+    }
     let groups = search::groups(&problem);
     let outcomes = search::solve_all(&problem, &groups, budget);
     let all_solved = outcomes.iter().all(|o| matches!(o, Outcome::Solved(_)));
@@ -139,6 +165,52 @@ pub(crate) fn analyse_snapshot(snapshot: &Snapshot, budget: u64) -> Analysis {
         height: snapshot.height,
         status: BoardStatus::InProgress,
         tiles,
+        boss: Vec::new(),
+        proven_boss: None,
+        exact,
+    }
+}
+
+/// Analyses a boss board in progress: exactly when the budget allows, and
+/// otherwise an estimate that proves nothing.
+fn analyse_boss(snapshot: &Snapshot, problem: &Problem, budget: u64) -> Analysis {
+    let mut tiles = vec![None; snapshot.cells.len()];
+    let mut boss = vec![None; snapshot.cells.len()];
+    let mut remaining = budget;
+    let (exact, proven_boss) = if let Some(known) = boss::analyse(problem, &mut remaining) {
+        for (var, &cell) in problem.covered.iter().enumerate() {
+            tiles[cell] = Some(known.mines[var]);
+            boss[cell] = Some(known.boss[var]);
+        }
+        (true, known.proven.map(|var| problem.covered[var]))
+    } else {
+        // The ordinary estimate reads every mine as weighing 1, so its proofs
+        // can't be trusted here: keep only its chances, and spread the boss
+        // evenly.
+        let groups = search::groups(problem);
+        // Only what the boss analysis left of the budget, so an estimate
+        // never costs more search than the budget allows.
+        let outcomes = search::solve_all(problem, &groups, remaining);
+        let knowledge = combine::estimate(problem, &outcomes);
+        let share = 1.0 / float(problem.covered.len().max(1));
+        for (var, &cell) in problem.covered.iter().enumerate() {
+            let chance = match knowledge[var] {
+                Knowledge::Safe => 0.0,
+                Knowledge::Mine => 1.0,
+                Knowledge::Chance(chance) => chance,
+            };
+            tiles[cell] = Some(Knowledge::Chance(chance.clamp(0.01, 0.99)));
+            boss[cell] = Some(share);
+        }
+        (false, None)
+    };
+    Analysis {
+        width: snapshot.width,
+        height: snapshot.height,
+        status: BoardStatus::InProgress,
+        tiles,
+        boss,
+        proven_boss,
         exact,
     }
 }
@@ -152,6 +224,25 @@ impl Analysis {
             return None;
         }
         self.tiles[self.index(pos)]
+    }
+
+    /// On a boss board, the tile's chance of being the boss mine: `Some(1.0)`
+    /// only for the proven boss, and `Some(0.0)` for a tile no consistent
+    /// layout makes the boss. `None` for uncovered tiles, off the board, and
+    /// on an ordinary board.
+    #[must_use]
+    pub fn boss_chance(&self, pos: Pos) -> Option<f64> {
+        if pos.x >= self.width || pos.y >= self.height {
+            return None;
+        }
+        self.boss.get(self.index(pos)).copied().flatten()
+    }
+
+    /// On a boss board, the tile every consistent layout makes the boss mine,
+    /// if there is one.
+    #[must_use]
+    pub fn boss(&self) -> Option<Pos> {
+        self.proven_boss.map(|index| self.pos(index))
     }
 
     /// Every proven-safe tile, in row-major order.

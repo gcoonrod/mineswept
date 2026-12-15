@@ -16,6 +16,11 @@ pub enum Action {
     /// On a revealed number tile whose flagged neighbours equal its number,
     /// reveal every other hidden neighbour.
     Chord(Pos),
+    /// On a boss board waiting for the mark
+    /// ([`BoardStatus::AwaitingMark`](crate::BoardStatus::AwaitingMark)),
+    /// name a covered tile as the boss mine: the board is won if it is, and
+    /// lost if it isn't.
+    MarkBoss(Pos),
 }
 
 /// Something that happened on a board as the result of an [`Action`].
@@ -30,7 +35,8 @@ pub enum GameEvent {
     TileRevealed {
         /// The uncovered tile.
         pos: Pos,
-        /// The number of mines among its neighbours, 0 to 8.
+        /// The number of mines among its neighbours, 0 to 8; on a boss
+        /// board, with the boss mine counting 2, 0 to 9.
         value: u8,
     },
     /// A flag was placed (`flagged: true`) or removed (`flagged: false`).
@@ -47,7 +53,19 @@ pub enum GameEvent {
         /// The mine that was uncovered.
         pos: Pos,
     },
-    /// Every safe tile is uncovered; the board is won.
+    /// Every safe tile of a boss board is uncovered: the board waits for
+    /// the boss mark ([`Action::MarkBoss`]).
+    AwaitingMark,
+    /// The boss mark was placed on `pos`; `right` when it is the boss mine.
+    /// Followed by [`GameEvent::GameWon`] or [`GameEvent::GameLost`].
+    BossMarked {
+        /// The tile marked.
+        pos: Pos,
+        /// Whether it is the boss mine.
+        right: bool,
+    },
+    /// Every safe tile is uncovered (on a boss board, and the boss mark is
+    /// right); the board is won.
     GameWon,
     /// The board is lost.
     GameLost {
@@ -80,6 +98,10 @@ pub enum Rejection {
     },
     /// The board is already won or lost.
     GameOver,
+    /// A boss board waits for the boss mark, and accepts nothing else.
+    AwaitingMark,
+    /// The boss mark is only accepted by a boss board waiting for it.
+    NotAwaitingMark,
 }
 
 impl fmt::Display for Rejection {
@@ -93,6 +115,8 @@ impl fmt::Display for Rejection {
                 write!(f, "{pos} shows {number} but has {flags} flagged neighbours")
             }
             Self::GameOver => write!(f, "the game is over"),
+            Self::AwaitingMark => write!(f, "the board waits for the boss mark"),
+            Self::NotAwaitingMark => write!(f, "the board isn't waiting for the boss mark"),
         }
     }
 }

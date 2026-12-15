@@ -4,19 +4,26 @@ use mineswept_core::{BoardStatus, Pos};
 
 use crate::{Analysis, Knowledge};
 
-/// A tile to uncover, and whether doing so is a guess.
+/// A tile to uncover, or on a boss board waiting for the mark, the tile to
+/// mark as the boss; and whether doing so is a guess.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Recommendation {
-    /// The tile to uncover.
+    /// The tile to uncover, or to mark.
     pub pos: Pos,
-    /// `true` when the tile is not proven safe.
+    /// `true` when the tile is not proven safe, or, for a mark, not proven
+    /// to be the boss.
     pub guess: bool,
+    /// `true` for the boss mark ([`Action::MarkBoss`](mineswept_core::Action::MarkBoss)):
+    /// only on a boss board waiting for it.
+    pub mark: bool,
 }
 
 impl Analysis {
     /// The tile to uncover next:
     /// - on a board not started, the central tile, since the first reveal
     ///   is always safe;
+    /// - on a boss board waiting for the mark, the tile most likely to be the
+    ///   boss, the first in row-major order on a tie, to mark;
     /// - otherwise the first proven-safe tile in row-major order;
     /// - otherwise the covered tile with the lowest chance of a mine, the
     ///   first in row-major order on a tie, as a guess.
@@ -45,13 +52,19 @@ impl Analysis {
                 return Some(Recommendation {
                     pos: Pos::new(self.width / 2, self.height / 2),
                     guess: false,
+                    mark: false,
                 });
             }
             BoardStatus::Won | BoardStatus::Lost => return None,
+            BoardStatus::AwaitingMark => return self.recommend_mark(),
             BoardStatus::InProgress => {}
         }
         if let Some(pos) = self.safe_tiles().next() {
-            return Some(Recommendation { pos, guess: false });
+            return Some(Recommendation {
+                pos,
+                guess: false,
+                mark: false,
+            });
         }
         let mut best: Option<(usize, f64)> = None;
         for (index, tile) in self.tiles.iter().enumerate() {
@@ -69,6 +82,32 @@ impl Analysis {
         Some(Recommendation {
             pos: self.pos(index),
             guess: true,
+            mark: false,
+        })
+    }
+
+    /// The boss mark: the proven boss, or else the likeliest tile, as a
+    /// guess.
+    fn recommend_mark(&self) -> Option<Recommendation> {
+        if let Some(pos) = self.boss() {
+            return Some(Recommendation {
+                pos,
+                guess: false,
+                mark: true,
+            });
+        }
+        let mut best: Option<(usize, f64)> = None;
+        for (index, chance) in self.boss.iter().enumerate() {
+            if let Some(chance) = *chance
+                && best.is_none_or(|(_, highest)| chance > highest)
+            {
+                best = Some((index, chance));
+            }
+        }
+        best.map(|(index, _)| Recommendation {
+            pos: self.pos(index),
+            guess: true,
+            mark: true,
         })
     }
 }

@@ -254,15 +254,16 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 
 | Command | Does |
 |---|---|
-| `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
-| `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
+| `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess\|--boss]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
+| `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess\|--boss]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
 | `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE] [--loadout L] [--relics R,...] [--events E,...] [--level N]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
 | `progress [--agent A] [--path P] [--runs N] [--seed S]` | plays N runs (default 200) from base seed S (default 0) with one new profile, each from the content unlocked so far, and prints the run that earned each milestone: see [Progress](#progress) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
-per board.
+per board. `--boss` plays each game on a [boss board](#boss-boards), and can't
+be combined with `--no-guess`.
 
 Boards are `W,H,M` as for `MINESWEPT_BOARD`, default `9,9,10`. Invalid arguments
 exit with status 2 and a usage summary; a replay that doesn't match, or can't be
@@ -274,7 +275,8 @@ read, exits with status 1.
   flags.
 - `rules` (default): plays whatever a single number proves (all its hidden
   neighbours are mines, or all are safe), and guesses at random only when
-  nothing is proven. A baseline for the solver to beat.
+  nothing is proven. A baseline for the solver to beat. It reads every mine
+  as counting 1, so on a boss board it can deduce wrongly beside the boss.
 - `fallible`: plays tiles the solver proves safe, and when nothing is
   proven, reveals a random hidden tile next to a number, as a player who
   deduces well but guesses blind. Between `rules` and `solver`, and the
@@ -323,9 +325,11 @@ flag 8,0
 result lost
 ```
 
-The version line comes first, then `board`, `seed` and `agent`, then one action
-per line (`reveal X,Y`, `flag X,Y` toggles a flag, `chord X,Y`), then `result`
-(`won`, `lost` or `abandoned`). Blank lines and `#` comments are ignored, so a
+The version line comes first, then `board`, `seed`, a `boss` line for a boss
+board, and `agent`, then one action per line (`reveal X,Y`, `flag X,Y` toggles
+a flag, `chord X,Y`, `mark X,Y` the boss mark), then `result` (`won`, `lost` or
+`abandoned`). A replay without the `boss` line, such as one recorded before boss
+boards existed, is an ordinary board. Blank lines and `#` comments are ignored, so a
 replay can be annotated by hand. Errors name the line at fault. A replay of a
 no-guess game records the board's actual seed, with a comment naming the base
 seed it was found from.
@@ -351,6 +355,39 @@ The `solver` agent wins every no-guess board, without a guess. In the game,
 with single boards (`MINESWEPT_BOARD`), `MINESWEPT_NO_GUESS=1` swaps each
 board at the player's first reveal, keeping any flags already placed. Player
 builds include the solver only for hints.
+
+### Boss boards
+
+A boss board has one **boss mine** among its mines, and it **counts 2** in the
+numbers around it: a 3 beside the boss and one other mine. Revealing the boss
+always loses, even where other mines only cost health. Once every safe tile is
+uncovered the board isn't won yet: it **waits for the boss mark**, one tile
+marked as the boss. The right tile wins, any other loses.
+
+The boss is drawn after the mines, from a stream of its own (the board's seed
+mixed with a fixed salt), so a boss board has the same mines as the ordinary
+board of its seed. It is drawn among the **findable** mines, those whose
+uncovered neighbours differ from every other mine's, so the numbers can always
+tell it apart once the board is cleared. On a board too crowded for any to be
+findable it is drawn among all the mines; the board reports it
+(`boss_findable`), and the simulator counts it.
+
+The solver counts every layout of the mines and the boss consistent with the
+view: mine chances as before, and each covered tile's chance of being the boss.
+Once a board waits for the mark, its recommendation is the mark, and the
+simulator's game loop plays it whatever the agent. Measured in a release build,
+1,000 games each from base seed 0, against the same seeds without a boss:
+
+| Agent | Board | Boss boards | Ordinary | Lost on the boss | Wrong marks | Not findable |
+|---|---|---|---|---|---|---|
+| `solver` | 16,16,40 | 84.9% (82.5% to 87.0%) | 85.5% | 2 | 0 | 0 |
+| `fallible` | 16,16,40 | 74.2% (71.4% to 76.8%) | 74.7% | 9 | 0 | 0 |
+| `solver` | 30,16,99 | 50.2% (47.1% to 53.3%) | 51.0% | 3 | 0 | 0 |
+| `fallible` | 30,16,99 | 12.7% (10.8% to 14.9%) | 15.6% | 5 | 0 | 0 |
+
+A boss batch's report adds three lines: games lost on the boss, wrong marks,
+and bosses not findable. Boss boards aren't in the game yet: a boss room ends
+the first act in a later release.
 
 ### Simulated runs
 

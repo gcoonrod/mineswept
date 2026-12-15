@@ -108,6 +108,7 @@ pub fn is_no_guess(config: BoardConfig, seed: u64, first: Pos) -> Result<bool, G
         match board.status() {
             BoardStatus::Won => return Ok(true),
             BoardStatus::Lost => unreachable!("only proven-safe tiles are uncovered"),
+            BoardStatus::AwaitingMark => unreachable!("an ordinary board never waits for a mark"),
             BoardStatus::NotStarted | BoardStatus::InProgress => {}
         }
         let safe: Vec<Pos> = analyse(board.view()).safe_tiles().collect();

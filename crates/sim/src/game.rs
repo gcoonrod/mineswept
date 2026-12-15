@@ -1,10 +1,10 @@
 //! Playing one board to the end with an agent.
 
 use mineswept_core::{
-    Action, Board, BoardConfig, BoardStatus, BoardView, ConfigError, Rejection, TileView,
+    Action, Board, BoardConfig, BoardStatus, BoardView, ConfigError, MineHits, Rejection, TileView,
 };
 
-use mineswept_solver::{GenerateError, SwapError, no_guess_board};
+use mineswept_solver::{GenerateError, SwapError, analyse, no_guess_board};
 
 use crate::agent::{Agent, Move};
 
@@ -17,6 +17,22 @@ pub enum Boards {
     /// The board is swapped for its no-guess version at the first reveal,
     /// using the game's seed as the base seed.
     NoGuess,
+    /// The boss board from the game's seed: one mine is the boss, and a
+    /// cleared board waits for the boss mark, which the game loop plays
+    /// from the solver's recommendation.
+    Boss,
+}
+
+/// How a game on a boss board went, beyond winning or losing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BossResult {
+    /// Whether the boss could be told apart by the numbers; `None` when the
+    /// game ended before the first reveal placed the mines.
+    pub findable: Option<bool>,
+    /// The game was lost by revealing the boss mine.
+    pub revealed: bool,
+    /// The game was lost by marking the wrong tile.
+    pub wrong_mark: bool,
 }
 
 /// What happened when a game asked for a no-guess board.
@@ -78,6 +94,8 @@ pub struct GameRecord {
     pub seed: u64,
     /// Set when the game asked for a no-guess board.
     pub no_guess: Option<NoGuessResult>,
+    /// Set for a game on a boss board.
+    pub boss: Option<BossResult>,
     /// Every move played, in order. A refused move is the last one.
     pub moves: Vec<Move>,
     /// How the game ended.
@@ -134,6 +152,8 @@ pub fn play(
 /// Like [`play`], on the kind of board `boards` asks for. With
 /// [`Boards::NoGuess`], the board is swapped for its no-guess version at the
 /// agent's first reveal; if none is found, the ordinary board is played.
+/// With [`Boards::Boss`], a cleared board's boss mark is played by the game
+/// loop, from the solver's recommendation, whichever agent is playing.
 ///
 /// # Errors
 ///
@@ -144,7 +164,11 @@ pub fn play_boards(
     agent: &mut dyn Agent,
     boards: Boards,
 ) -> Result<GameRecord, ConfigError> {
-    let mut board = Board::new(config, seed)?;
+    let mut board = if boards == Boards::Boss {
+        Board::with_boss(config, seed, MineHits::Lose)?
+    } else {
+        Board::new(config, seed)?
+    };
     let mut no_guess = None;
     let limit = action_limit(config);
     let mut moves = Vec::new();
@@ -152,12 +176,22 @@ pub fn play_boards(
         match board.status() {
             BoardStatus::Won => break Outcome::Won,
             BoardStatus::Lost => break Outcome::Lost,
-            BoardStatus::NotStarted | BoardStatus::InProgress => {}
+            BoardStatus::NotStarted | BoardStatus::InProgress | BoardStatus::AwaitingMark => {}
         }
         if moves.len() >= limit {
             break Outcome::Abandoned(Abandoned::ActionLimit);
         }
-        let mv = agent.next_move(&board.view());
+        // A board waiting for the mark always has one to recommend.
+        let mark = (board.status() == BoardStatus::AwaitingMark)
+            .then(|| analyse(board.view()).recommend())
+            .flatten();
+        let mv = match mark {
+            Some(mark) => Move {
+                action: Action::MarkBoss(mark.pos),
+                guess: mark.guess,
+            },
+            None => agent.next_move(&board.view()),
+        };
         moves.push(mv);
         if boards == Boards::NoGuess
             && board.status() == BoardStatus::NotStarted
@@ -188,10 +222,21 @@ pub fn play_boards(
             });
         }
     };
+    let boss = board.is_boss_board().then(|| {
+        let over = board.view().game_over();
+        let lost = outcome == Outcome::Lost;
+        let marked = over.and_then(|over| over.mark).is_some();
+        BossResult {
+            findable: board.boss_findable(),
+            revealed: lost && !marked && over.is_some_and(|over| over.hit == over.boss),
+            wrong_mark: lost && marked,
+        }
+    });
     Ok(GameRecord {
         config,
         seed: board.seed(),
         no_guess,
+        boss,
         moves,
         outcome,
         uncovered: uncovered_safe_tiles(board.view()),

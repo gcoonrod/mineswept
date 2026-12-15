@@ -54,7 +54,8 @@ pub struct Hint {
 #[must_use]
 pub fn hint(view: BoardView<'_>) -> Option<Hint> {
     match view.status() {
-        BoardStatus::Won | BoardStatus::Lost => return None,
+        // The boss mark is the player's to find.
+        BoardStatus::Won | BoardStatus::Lost | BoardStatus::AwaitingMark => return None,
         BoardStatus::NotStarted => {
             return Some(Hint {
                 pos: Pos::new(view.width() / 2, view.height() / 2),

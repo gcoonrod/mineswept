@@ -367,11 +367,11 @@ pub(crate) fn binomial_weights(n: usize, low: usize, high: usize) -> Vec<f64> {
 }
 
 /// A mine chance strictly as computed, kept within 0 and 1.
-fn chance(value: f64) -> Knowledge {
+pub(crate) fn chance(value: f64) -> Knowledge {
     Knowledge::Chance(value.clamp(0.0, 1.0))
 }
 
-fn convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
+pub(crate) fn convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; a.len() + b.len() - 1];
     for (i, &x) in a.iter().enumerate() {
         if x == 0.0 {
@@ -384,7 +384,7 @@ fn convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
     out
 }
 
-fn convolve_bool(a: &[bool], b: &[bool]) -> Vec<bool> {
+pub(crate) fn convolve_bool(a: &[bool], b: &[bool]) -> Vec<bool> {
     let mut out = vec![false; a.len() + b.len() - 1];
     for (i, &x) in a.iter().enumerate() {
         if !x {

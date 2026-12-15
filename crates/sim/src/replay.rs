@@ -10,16 +10,19 @@
 //! result won
 //! ```
 //!
-//! The version line comes first, then `board`, `seed` and `agent`, then one
-//! action per line (`reveal X,Y`, `flag X,Y` to toggle a flag, `chord X,Y`),
-//! then the `result` line: `won`, `lost` or `abandoned`. Blank lines and
+//! The version line comes first, then `board`, `seed`, a `boss` line for a
+//! boss board, and `agent`, then one action per line (`reveal X,Y`,
+//! `flag X,Y` to toggle a flag, `chord X,Y`, `mark X,Y` for the boss mark),
+//! then the `result` line: `won`, `lost` or `abandoned`. Replays without the
+//! `boss` line, those recorded before boss boards among them, are ordinary
+//! boards. Blank lines and
 //! lines starting with `#` are ignored. The `agent` line is for people:
 //! replaying needs only the board, the seed and the actions.
 
 use std::error::Error;
 use std::fmt::{self, Write as _};
 
-use mineswept_core::{Action, Board, BoardConfig, BoardStatus, ConfigError, Pos};
+use mineswept_core::{Action, Board, BoardConfig, BoardStatus, ConfigError, MineHits, Pos};
 
 use crate::game::{GameRecord, Outcome};
 use crate::{board_spec, parse_board};
@@ -81,6 +84,8 @@ pub struct Replay {
     pub config: BoardConfig,
     /// The board's seed.
     pub seed: u64,
+    /// Whether the board is a boss board.
+    pub boss: bool,
     /// The name of the agent that played; informational.
     pub agent: String,
     /// Every action, in order.
@@ -157,6 +162,7 @@ impl Replay {
         Self {
             config: record.config,
             seed: record.seed,
+            boss: record.boss.is_some(),
             agent: agent.to_owned(),
             actions: record.actions().collect(),
             ending: record.outcome.into(),
@@ -169,9 +175,10 @@ impl Replay {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "{MAGIC} {FORMAT_VERSION}\nboard {}\nseed {}\nagent {}\n",
+            "{MAGIC} {FORMAT_VERSION}\nboard {}\nseed {}\n{}agent {}\n",
             board_spec(self.config),
             self.seed,
+            if self.boss { "boss\n" } else { "" },
             self.agent
         );
         for action in &self.actions {
@@ -179,6 +186,7 @@ impl Replay {
                 Action::Reveal(pos) => ("reveal", pos),
                 Action::ToggleFlag(pos) => ("flag", pos),
                 Action::Chord(pos) => ("chord", pos),
+                Action::MarkBoss(pos) => ("mark", pos),
             };
             // Writing to a String cannot fail.
             let _ = writeln!(text, "{verb} {},{}", pos.x, pos.y);
@@ -225,7 +233,11 @@ impl Replay {
         let seed = seed
             .parse()
             .map_err(|_| error(line, format!("{seed:?} is not a valid seed")))?;
-        let (line, agent) = next("the agent line")?;
+        let (mut line, mut agent) = next("the agent line")?;
+        let boss = agent == "boss";
+        if boss {
+            (line, agent) = next("the agent line")?;
+        }
         let agent = field(line, agent, "agent", "the agent line")?.to_owned();
 
         let mut actions = Vec::new();
@@ -240,7 +252,7 @@ impl Replay {
                 error(
                     line,
                     format!(
-                        "expected \"reveal X,Y\", \"flag X,Y\", \"chord X,Y\" or \"result ...\", found {text:?}"
+                        "expected \"reveal X,Y\", \"flag X,Y\", \"chord X,Y\", \"mark X,Y\" or \"result ...\", found {text:?}"
                     ),
                 )
             })?);
@@ -255,6 +267,7 @@ impl Replay {
         Ok(Self {
             config,
             seed,
+            boss,
             agent,
             actions,
             ending,
@@ -269,7 +282,7 @@ impl Replay {
     /// Returns a [`ConfigError`] when the replay's board size is not
     /// playable.
     pub fn check(&self) -> Result<Check, ConfigError> {
-        let (_, actual) = run(self.config, self.seed, &self.actions)?;
+        let (_, actual) = run(self.config, self.seed, self.boss, &self.actions)?;
         Ok(Check {
             recorded: self.ending,
             actual,
@@ -277,7 +290,7 @@ impl Replay {
     }
 }
 
-/// Plays `actions` on a fresh board. The ending is `abandoned` when an
+/// Plays `actions` on a fresh board, a boss board if `boss`. The ending is `abandoned` when an
 /// action is refused (later actions are not played) or when the board is
 /// still in play after the last action.
 ///
@@ -287,9 +300,14 @@ impl Replay {
 pub fn run(
     config: BoardConfig,
     seed: u64,
+    boss: bool,
     actions: &[Action],
 ) -> Result<(Board, Ending), ConfigError> {
-    let mut board = Board::new(config, seed)?;
+    let mut board = if boss {
+        Board::with_boss(config, seed, MineHits::Lose)?
+    } else {
+        Board::new(config, seed)?
+    };
     for &action in actions {
         if board.apply(action).is_err() {
             return Ok((board, Ending::Abandoned));
@@ -298,7 +316,9 @@ pub fn run(
     let ending = match board.status() {
         BoardStatus::Won => Ending::Won,
         BoardStatus::Lost => Ending::Lost,
-        BoardStatus::NotStarted | BoardStatus::InProgress => Ending::Abandoned,
+        BoardStatus::NotStarted | BoardStatus::InProgress | BoardStatus::AwaitingMark => {
+            Ending::Abandoned
+        }
     };
     Ok((board, ending))
 }
@@ -329,6 +349,7 @@ fn parse_action(text: &str) -> Option<Action> {
         "reveal" => Some(Action::Reveal(pos)),
         "flag" => Some(Action::ToggleFlag(pos)),
         "chord" => Some(Action::Chord(pos)),
+        "mark" => Some(Action::MarkBoss(pos)),
         _ => None,
     }
 }
@@ -425,6 +446,7 @@ mod tests {
         let replay = Replay {
             config: SMALL,
             seed: 42,
+            boss: false,
             agent: "rules".into(),
             actions: vec![
                 Action::Reveal(Pos::new(4, 4)),
@@ -441,6 +463,44 @@ mod tests {
             text.replace("flag", "  flag")
         );
         assert_eq!(Replay::parse(&commented).unwrap(), replay);
+    }
+
+    /// Boss games, ended by a mark or on the boss, round trip.
+    #[test]
+    fn boss_round_trip() {
+        use crate::game::{Boards, play_boards};
+
+        let mut marked = 0;
+        for seed in 0..30 {
+            let kind = AgentKind::Solver;
+            let record = play_boards(SMALL, seed, kind.build(seed).as_mut(), Boards::Boss).unwrap();
+            let text = record_text(&record, kind.name());
+            assert_eq!(text.lines().nth(3), Some("boss"), "{text}");
+            if text.contains("\nmark ") {
+                marked += 1;
+            }
+            let replay = Replay::parse(&text).unwrap();
+            assert!(replay.boss);
+            assert_eq!(replay, Replay::from_record(&record, kind.name()));
+            assert!(replay.check().unwrap().matches(), "seed {seed}");
+            // Read as an ordinary board, the mark is refused.
+            if text.contains("\nmark ") {
+                let ordinary = Replay::parse(&text.replace("\nboss\n", "\n")).unwrap();
+                assert_eq!(ordinary.check().unwrap().actual, Ending::Abandoned);
+            }
+        }
+        assert!(marked > 15, "only {marked} games reached the mark");
+    }
+
+    /// A replay recorded before boss boards existed, kept as it was written.
+    #[test]
+    fn older_replay() {
+        let text = include_str!("../tests/fixtures/before-boss.replay");
+        let replay = Replay::parse(text).unwrap();
+        assert!(!replay.boss);
+        let check = replay.check().unwrap();
+        assert!(check.matches(), "{check:?}");
+        assert_eq!(replay.to_text(), text);
     }
 
     fn parse_error(text: &str) -> ParseError {

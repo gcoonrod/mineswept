@@ -352,7 +352,9 @@ mod tests {
                     Action::ToggleFlag(pos) => {
                         assert!(mines.contains(&pos), "seed {seed}: flagged safe {pos}");
                     }
-                    Action::Chord(pos) => panic!("seed {seed}: unexpected chord at {pos}"),
+                    Action::Chord(pos) | Action::MarkBoss(pos) => {
+                        panic!("seed {seed}: unexpected {:?} at {pos}", mv.action)
+                    }
                 }
             }
         }

@@ -49,6 +49,12 @@ pub struct BatchReport {
     pub no_guess_missing: u32,
     /// Seeds tried for no-guess boards, over all games.
     pub no_guess_attempts: u64,
+    /// Boss boards: games lost by revealing the boss mine.
+    pub boss_revealed: u32,
+    /// Boss boards: games lost by marking the wrong tile.
+    pub wrong_marks: u32,
+    /// Boss boards: boards whose boss the numbers couldn't tell apart.
+    pub boss_not_findable: u32,
 }
 
 impl BatchReport {
@@ -147,6 +153,9 @@ pub fn run_batch(
         no_guess_found: 0,
         no_guess_missing: 0,
         no_guess_attempts: 0,
+        boss_revealed: 0,
+        wrong_marks: 0,
+        boss_not_findable: 0,
     };
     for _ in 0..games {
         let seed = seeds.next_u64();
@@ -158,6 +167,11 @@ pub fn run_batch(
                 report.no_guess_missing += 1;
             }
             report.no_guess_attempts += u64::from(no_guess.attempts);
+        }
+        if let Some(boss) = record.boss {
+            report.boss_revealed += u32::from(boss.revealed);
+            report.wrong_marks += u32::from(boss.wrong_mark);
+            report.boss_not_findable += u32::from(boss.findable == Some(false));
         }
         report.actions += u64::try_from(record.moves.len()).unwrap_or(u64::MAX);
         report.guesses += u64::try_from(record.guesses()).unwrap_or(u64::MAX);
@@ -215,6 +229,11 @@ impl fmt::Display for BatchReport {
                 self.no_guess_missing,
                 self.mean_no_guess_attempts()
             )?;
+        }
+        if self.boards == Boards::Boss {
+            writeln!(f, "lost on the boss   {:>7}", self.boss_revealed)?;
+            writeln!(f, "wrong marks        {:>7}", self.wrong_marks)?;
+            writeln!(f, "boss not findable  {:>7}", self.boss_not_findable)?;
         }
         if !self.first_losses.is_empty() {
             let seeds: Vec<String> = self.first_losses.iter().map(u64::to_string).collect();
@@ -340,6 +359,57 @@ mod tests {
         let report = run_batch(AgentKind::Rules, SMALL, 100, 0, Boards::Ordinary).unwrap();
         assert_eq!(report.no_guess_found + report.no_guess_missing, 0);
         assert!(!report.to_string().contains("no-guess"));
+    }
+
+    /// The solver never marks wrong, and every game reaches the mark or is
+    /// lost on a mine.
+    #[test]
+    fn solver_on_small_boss_boards() {
+        let report = run_batch(AgentKind::Solver, SMALL, 300, 0, Boards::Boss).unwrap();
+        assert_eq!(report.wrong_marks, 0, "{report}");
+        assert_eq!(report.abandoned, 0, "{report}");
+        assert!(report.won > 150, "{report}");
+        let text = report.to_string();
+        for line in [
+            "lost on the boss",
+            "wrong marks        ",
+            "boss not findable",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+        assert!(
+            !run_batch(AgentKind::Solver, SMALL, 10, 0, Boards::Ordinary)
+                .unwrap()
+                .to_string()
+                .contains("boss")
+        );
+    }
+
+    /// Release target: the solver on 1,000 boss boards 16 by 16 with 40
+    /// mines never marks wrong, and every game reaches the mark or is lost
+    /// on a mine. Prints the win rates the boss room is tuned from.
+    #[test]
+    #[ignore = "slow in debug: run with --release -- --ignored"]
+    fn solver_on_boss_boards() {
+        let config = BoardConfig::new(16, 16, 40);
+        let report = run_batch(AgentKind::Solver, config, 1000, 0, Boards::Boss).unwrap();
+        assert_eq!(report.wrong_marks, 0, "{report}");
+        assert_eq!(report.abandoned, 0, "{report}");
+        for (kind, config) in [
+            (AgentKind::Solver, BoardConfig::new(16, 16, 40)),
+            (AgentKind::Fallible, BoardConfig::new(16, 16, 40)),
+            (AgentKind::Solver, BoardConfig::new(30, 16, 99)),
+            (AgentKind::Fallible, BoardConfig::new(30, 16, 99)),
+        ] {
+            let boss = run_batch(kind, config, 1000, 0, Boards::Boss).unwrap();
+            let plain = run_batch(kind, config, 1000, 0, Boards::Ordinary).unwrap();
+            println!(
+                "{kind} {}: boss {} (ordinary {})\n{boss}",
+                board_spec(config),
+                percent(boss.win_rate()),
+                percent(plain.win_rate())
+            );
+        }
     }
 
     #[test]
