@@ -96,7 +96,7 @@
   | solver | 30×16×99 | 50.2% (47.1–53.3) | 51.0% | 3 | 0 | 0 |
   | fallible | 30×16×99 | 12.7% (10.8–14.9) | 15.6% | 5 | 0 | 0 |
 
-  The boss costs the solver under a point: the mark is always proven, so the only new risk is guessing onto the boss. The fallible agent loses more on the larger board, where its rules read the boss's numbers as ordinary ones.
+  The boss costs the solver under a point: the mark is always proven, so the only new risk is guessing onto the boss. The fallible agent's proofs come from the boss-aware solver too, so the boss can't mislead its deductions; only its guesses, blind among the tiles beside a number, differ, because the boss changes the numbers they are drawn from. Its 2.9-point drop on the larger board sits at the edge of the interval. Only the rules agent reads the boss's numbers as ordinary ones.
 
 ## 6. Docs and wrap-up
 

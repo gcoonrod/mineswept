@@ -112,29 +112,24 @@ impl Pair {
 }
 
 /// The boss analysis, or `None` when the budget ran out or the view has no
-/// consistent layout; the caller then estimates.
-pub(crate) fn analyse(problem: &Problem, budget: u64) -> Option<BossKnowledge> {
+/// consistent layout; the caller then estimates. `budget` is left with the
+/// search steps not spent.
+pub(crate) fn analyse(problem: &Problem, budget: &mut u64) -> Option<BossKnowledge> {
     let groups = groups(problem);
-    let mut remaining = budget;
 
     // Every group without the boss, smallest first, as the ordinary search.
     let mut order: Vec<usize> = (0..groups.len()).collect();
     order.sort_by_key(|&index| (groups[index].tiles(), index));
     let mut plain: Vec<Option<Solved>> = vec![None; groups.len()];
     for &index in &order {
-        plain[index] = Some(solve(problem, &groups[index], &mut remaining)?);
+        plain[index] = Some(solve(problem, &groups[index], budget)?);
     }
     // Then each group with the boss on each of its classes.
     let mut working = problem.clone();
     let mut splits: Vec<Option<Split>> = (0..groups.len()).map(|_| None).collect();
     for &index in &order {
         let solved = plain[index].take().expect("solved above");
-        splits[index] = Some(split(
-            &mut working,
-            &groups[index],
-            &solved,
-            &mut remaining,
-        )?);
+        splits[index] = Some(split(&mut working, &groups[index], &solved, budget)?);
     }
     let splits: Vec<Split> = splits
         .into_iter()

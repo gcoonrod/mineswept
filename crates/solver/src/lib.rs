@@ -176,7 +176,8 @@ pub(crate) fn analyse_snapshot(snapshot: &Snapshot, budget: u64) -> Analysis {
 fn analyse_boss(snapshot: &Snapshot, problem: &Problem, budget: u64) -> Analysis {
     let mut tiles = vec![None; snapshot.cells.len()];
     let mut boss = vec![None; snapshot.cells.len()];
-    let (exact, proven_boss) = if let Some(known) = boss::analyse(problem, budget) {
+    let mut remaining = budget;
+    let (exact, proven_boss) = if let Some(known) = boss::analyse(problem, &mut remaining) {
         for (var, &cell) in problem.covered.iter().enumerate() {
             tiles[cell] = Some(known.mines[var]);
             boss[cell] = Some(known.boss[var]);
@@ -187,7 +188,9 @@ fn analyse_boss(snapshot: &Snapshot, problem: &Problem, budget: u64) -> Analysis
         // can't be trusted here: keep only its chances, and spread the boss
         // evenly.
         let groups = search::groups(problem);
-        let outcomes = search::solve_all(problem, &groups, budget);
+        // Only what the boss analysis left of the budget, so an estimate
+        // never costs more search than the budget allows.
+        let outcomes = search::solve_all(problem, &groups, remaining);
         let knowledge = combine::estimate(problem, &outcomes);
         let share = 1.0 / float(problem.covered.len().max(1));
         for (var, &cell) in problem.covered.iter().enumerate() {
