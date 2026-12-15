@@ -23,8 +23,8 @@ context: |
   change is a MAJOR bump.
 
   Roadmap: v0.1 playable core, v0.2 solver + headless sim, v0.3 dungeon + fogged map,
-  v0.4 economy/relics, v0.5 encounters, v0.6 meta-progression, v0.7 content/juice,
-  v1.0 release candidate.
+  v0.4 economy/relics, v0.5 encounters, v0.6 meta-progression, v0.7 content,
+  v0.8 juice, v1.0 release candidate.
 
 rules:
   proposal:
