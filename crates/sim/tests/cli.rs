@@ -343,3 +343,206 @@ fn runs_buy_first() {
         "unknown shop item \"sword\"",
     );
 }
+
+#[test]
+fn runs_write_a_profile() {
+    let path = temp_file("runs.profile");
+    let args = ["runs", "--runs", "50", "--seed", "3"];
+    let with = sim(&[&args[..], &["--profile", path.to_str().unwrap()]].concat());
+    assert_eq!(with.status.code(), Some(0), "{}", stderr(&with));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let profile = mineswept_meta::Profile::from_text(&text).expect("a readable profile");
+    assert_eq!(profile.runs, 50, "{text}");
+    assert!(profile.wins > 0, "{text}");
+    assert!(
+        profile.milestones.contains(&mineswept_meta::Milestone::Win),
+        "{text}"
+    );
+    assert!(text.contains("milestone win\n"), "{text}");
+    let won_line = format!("won        {:>6}", profile.wins);
+    assert!(
+        stdout(&with).contains(&won_line),
+        "{text}\n{}",
+        stdout(&with)
+    );
+
+    // The statistics don't change with --profile.
+    let without = sim(&args);
+    assert_eq!(stdout(&with), stdout(&without));
+}
+
+#[test]
+fn unwritable_profile_exits_1() {
+    let path = temp_file("missing-dir").join("runs.profile");
+    let output = sim(&["runs", "--runs", "5", "--profile", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot write profile"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn default_setup_unchanged() {
+    let args = ["runs", "--runs", "50", "--seed", "2"];
+    let plain = sim(&args);
+    let standard = sim(&[&args[..], &["--loadout", "standard"]].concat());
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(stdout(&plain), stdout(&standard));
+    assert!(!stdout(&plain).contains("loadout"));
+}
+
+#[test]
+fn runs_with_a_loadout() {
+    let output = sim(&["runs", "--loadout", "hoarder", "--runs", "50"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.lines().next().unwrap().contains(", loadout hoarder,"),
+        "{out}"
+    );
+    let spent: f64 = out
+        .lines()
+        .find_map(|line| line.strip_prefix("gold spent per run"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(spent > 0.0, "{out}");
+}
+
+#[test]
+fn runs_with_pools_named() {
+    let output = sim(&[
+        "runs",
+        "--relics",
+        "heart,purse,satchel,charm",
+        "--events",
+        "herbalist,prospector,tinker",
+        "--runs",
+        "50",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let header = stdout(&output).lines().next().unwrap().to_owned();
+    assert!(
+        header.contains(", relics heart+purse+satchel+charm"),
+        "{header}"
+    );
+    assert!(header.contains(", events "), "{header}");
+    for event in ["herbalist", "prospector", "tinker"] {
+        assert!(header.contains(event), "{header}");
+    }
+    assert!(!header.contains("loadout"), "{header}");
+}
+
+#[test]
+fn runs_reject_unknown_setup_names() {
+    assert_usage_error(
+        &sim(&["runs", "--loadout", "knight"]),
+        "unknown loadout \"knight\"",
+    );
+    assert_usage_error(
+        &sim(&["runs", "--relics", "heart,sword"]),
+        "unknown relic \"sword\"",
+    );
+    assert_usage_error(
+        &sim(&["runs", "--events", "party"]),
+        "unknown event \"party\"",
+    );
+}
+
+#[test]
+fn progress_printed() {
+    let output = sim(&["progress", "--runs", "50"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().skip(1).take(7).collect();
+    let names = [
+        "floor-3",
+        "floor-5",
+        "two-elites",
+        "three-puzzles",
+        "three-relics",
+        "hoard",
+        "win",
+    ];
+    for (line, name) in lines.iter().zip(names) {
+        assert!(line.starts_with(name), "{text}");
+        assert!(
+            line.ends_with("not earned") || line.contains(" run "),
+            "{text}"
+        );
+    }
+    assert_eq!(lines.len(), 7, "{text}");
+    assert_eq!(text, stdout(&sim(&["progress", "--runs", "50"])));
+}
+
+#[test]
+fn progress_rejects_bad_arguments() {
+    for args in [
+        &["progress", "--runs", "0"][..],
+        &["progress", "--hints"],
+        &["progress", "--agent", "wizard"],
+    ] {
+        assert_eq!(sim(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn level_runs() {
+    let args = ["runs", "--runs", "50", "--seed", "1"];
+    let plain = sim(&args);
+    let level_0 = sim(&[&args[..], &["--level", "0"]].concat());
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(stdout(&plain), stdout(&level_0));
+    let level_4 = sim(&[&args[..], &["--level", "4"]].concat());
+    assert_eq!(level_4.status.code(), Some(0), "{}", stderr(&level_4));
+    let header = stdout(&level_4).lines().next().unwrap().to_owned();
+    assert!(header.contains(", level 4,"), "{header}");
+    let won = |text: &str| -> u32 {
+        let line = text.lines().find(|l| l.starts_with("won ")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    assert!(
+        won(&stdout(&level_4)) < won(&stdout(&plain)),
+        "{}\n{}",
+        stdout(&plain),
+        stdout(&level_4)
+    );
+}
+
+#[test]
+fn level_above_the_ladder() {
+    for level in ["6", "-1", "one"] {
+        let output = sim(&["runs", "--runs", "5", "--level", level]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{level}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn profile_at_a_locked_level() {
+    let path = temp_file("locked.profile");
+    let output = sim(&[
+        "runs",
+        "--runs",
+        "5",
+        "--level",
+        "1",
+        "--profile",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("hasn't opened level 1"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!path.exists());
+}

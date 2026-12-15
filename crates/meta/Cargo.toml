@@ -1,0 +1,16 @@
+[package]
+name = "mineswept-meta"
+description = "Mineswept meta-progression: what a player keeps across runs, and how it is saved."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mineswept-run = { path = "../run" }
+
+[dev-dependencies]
+mineswept-core = { path = "../core" }
+mineswept-solver = { path = "../solver" }

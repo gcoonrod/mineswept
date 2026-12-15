@@ -3,6 +3,18 @@
 //!
 //! - `MINESWEPT_SEED=N`: seed of the first run (or single board)
 //! - `MINESWEPT_BOARD=W,H,M`: play single boards of this size instead of runs
+//! - `MINESWEPT_LOADOUT=standard|scout|hoarder`: every run starts with this
+//!   loadout, with every relic and event
+//! - `MINESWEPT_LEVEL=0..5`: every run is played at this ladder level
+//! - `MINESWEPT_PROFILE=PATH`: read and save the profile at PATH instead of
+//!   the player's
+//!
+//! `MINESWEPT_LOADOUT`, `MINESWEPT_LEVEL` and `MINESWEPT_SCRIPT` skip the
+//! profile screen: every run, restarts included, starts at once with the
+//! overrides' setup, and isn't recorded in the profile (a run at a level the
+//! profile hasn't opened would make the saved file unreadable). A scripted
+//! run without `MINESWEPT_PROFILE` plays a fresh profile that is never saved.
+//!
 //! - `MINESWEPT_PRESENT=vsync|novsync|fifo|immediate|mailbox`: frame presentation
 //! - `MINESWEPT_FPS_CAP=N`: frame-rate cap when vsync is off (default 120)
 //! - `MINESWEPT_NO_GUESS=1`: with single boards, every board is swapped, at
@@ -20,8 +32,10 @@ mod script;
 use bevy::prelude::*;
 use bevy::window::PresentMode;
 use mineswept_core::BoardConfig;
+use mineswept_run::{Loadout, MAX_LEVEL, RunSetup};
 
 use crate::config::Settings;
+use crate::saving::Store;
 
 /// The developer tools, built from the environment.
 pub struct DevPlugin {
@@ -32,17 +46,22 @@ pub struct DevPlugin {
 }
 
 impl DevPlugin {
-    /// Reads `MINESWEPT_SEED`, `MINESWEPT_BOARD` and `MINESWEPT_PRESENT` into
+    /// Reads `MINESWEPT_SEED`, `MINESWEPT_BOARD`, `MINESWEPT_LOADOUT`,
+    /// `MINESWEPT_LEVEL` and `MINESWEPT_PRESENT` into
     /// `settings`, and `MINESWEPT_NO_GUESS` into the plugin. Invalid values
     /// keep the default (an invalid board keeps runs) and are reported as
     /// warnings when the plugin is added; so is the no-guess setting in a
     /// run, which is ignored.
-    pub fn from_env(settings: &mut Settings) -> Self {
-        Self::from_vars(settings, var)
+    pub fn from_env(settings: &mut Settings, store: &mut Store) -> Self {
+        Self::from_vars(settings, store, var)
     }
 
     /// [`Self::from_env`], reading variables through `var`.
-    fn from_vars(settings: &mut Settings, var: impl Fn(&str) -> Option<String>) -> Self {
+    fn from_vars(
+        settings: &mut Settings,
+        store: &mut Store,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let mut warnings = Vec::new();
         if let Some(value) = var("MINESWEPT_SEED") {
             match value.trim().parse() {
@@ -60,6 +79,22 @@ impl DevPlugin {
                 )),
             }
         }
+        if let Some(value) = var("MINESWEPT_LOADOUT") {
+            match parse_loadout(&value) {
+                Some(loadout) => settings.setup = RunSetup::with_loadout(loadout),
+                None => warnings.push(format!(
+                    "MINESWEPT_LOADOUT={value:?} is not one of standard, scout, hoarder; using standard"
+                )),
+            }
+        }
+        if let Some(value) = var("MINESWEPT_LEVEL") {
+            match parse_level(&value) {
+                Some(level) => settings.setup.level = level,
+                None => warnings.push(format!(
+                    "MINESWEPT_LEVEL={value:?} is not a level from 0 to {MAX_LEVEL}; using level 0"
+                )),
+            }
+        }
         if let Some(value) = var("MINESWEPT_PRESENT") {
             match parse_present_mode(&value) {
                 Some(mode) => settings.present_mode = mode,
@@ -67,6 +102,14 @@ impl DevPlugin {
                     "MINESWEPT_PRESENT={value:?} is not one of vsync, novsync, fifo, immediate, mailbox; using vsync"
                 )),
             }
+        }
+        settings.skip_screen = ["MINESWEPT_LOADOUT", "MINESWEPT_LEVEL", "MINESWEPT_SCRIPT"]
+            .into_iter()
+            .any(|name| var(name).is_some());
+        if let Some(path) = var("MINESWEPT_PROFILE").filter(|path| !path.trim().is_empty()) {
+            *store = Store::File(path.into());
+        } else if var("MINESWEPT_SCRIPT").is_some() {
+            *store = Store::Memory;
         }
         let mut no_guess = false;
         if let Some(value) = var("MINESWEPT_NO_GUESS") {
@@ -127,6 +170,23 @@ fn parse_board(value: &str) -> Result<BoardConfig, String> {
     );
     config.validate().map_err(|error| error.to_string())?;
     Ok(config)
+}
+
+/// Parses a `MINESWEPT_LEVEL` value: a ladder level from 0 to
+/// [`MAX_LEVEL`].
+fn parse_level(value: &str) -> Option<u8> {
+    value
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&level| level <= MAX_LEVEL)
+}
+
+/// Parses a `MINESWEPT_LOADOUT` value: a loadout's name, in any case.
+fn parse_loadout(value: &str) -> Option<Loadout> {
+    Loadout::ALL
+        .into_iter()
+        .find(|loadout| loadout.name().eq_ignore_ascii_case(value.trim()))
 }
 
 /// Parses an on/off setting: `1` is on; `0` or empty is off.
@@ -206,13 +266,47 @@ mod tests {
 
     /// The settings and plugin from these variables only.
     fn from(vars: &[(&str, &str)]) -> (Settings, DevPlugin) {
+        let (settings, _, plugin) = from_with_store(vars);
+        (settings, plugin)
+    }
+
+    /// The settings, store and plugin from these variables only.
+    fn from_with_store(vars: &[(&str, &str)]) -> (Settings, Store, DevPlugin) {
         let mut settings = Settings::default();
-        let plugin = DevPlugin::from_vars(&mut settings, |name| {
+        let mut store = Store::Unavailable("the player's".into());
+        let plugin = DevPlugin::from_vars(&mut settings, &mut store, |name| {
             vars.iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_owned())
         });
-        (settings, plugin)
+        (settings, store, plugin)
+    }
+
+    #[test]
+    fn overrides_skip_the_screen() {
+        for name in ["MINESWEPT_LOADOUT", "MINESWEPT_LEVEL", "MINESWEPT_SCRIPT"] {
+            assert!(from(&[(name, "x")]).0.skip_screen, "{name}");
+        }
+        assert!(!from(&[("MINESWEPT_SEED", "4")]).0.skip_screen);
+    }
+
+    #[test]
+    fn profile_stores() {
+        let player = Store::Unavailable("the player's".into());
+        assert_eq!(from_with_store(&[]).1, player);
+        assert_eq!(
+            from_with_store(&[("MINESWEPT_PROFILE", "/tmp/p.txt")]).1,
+            Store::File("/tmp/p.txt".into())
+        );
+        assert_eq!(
+            from_with_store(&[("MINESWEPT_SCRIPT", "hud")]).1,
+            Store::Memory
+        );
+        assert_eq!(
+            from_with_store(&[("MINESWEPT_SCRIPT", "hud"), ("MINESWEPT_PROFILE", "p.txt")]).1,
+            Store::File("p.txt".into())
+        );
+        assert_eq!(from_with_store(&[("MINESWEPT_LEVEL", "3")]).1, player);
     }
 
     #[test]
@@ -235,6 +329,64 @@ mod tests {
         assert_eq!(settings.single_board, None);
         assert!(
             plugin.warnings[0].contains("playing a run"),
+            "{:?}",
+            plugin.warnings
+        );
+    }
+
+    #[test]
+    fn scout_in_the_app() {
+        let (settings, plugin) = from(&[("MINESWEPT_LOADOUT", "scout")]);
+        assert_eq!(settings.setup, RunSetup::with_loadout(Loadout::Scout));
+        assert_eq!(plugin.warnings, Vec::<String>::new());
+        // A run and its restart both start from the setup.
+        for seed in [settings.first_seed, 7] {
+            let game = crate::game::Game::with_setup(None, settings.setup, seed);
+            let run = game.run_view().unwrap();
+            assert_eq!(run.relics(), [mineswept_run::Relic::Compass]);
+            assert_eq!(run.hint_charges(), 0);
+            assert_eq!(run.setup(), settings.setup);
+        }
+    }
+
+    #[test]
+    fn level_in_the_app() {
+        let (settings, plugin) =
+            from(&[("MINESWEPT_LEVEL", "5"), ("MINESWEPT_LOADOUT", "hoarder")]);
+        assert_eq!(
+            settings.setup,
+            RunSetup::with_loadout(Loadout::Hoarder).at_level(5)
+        );
+        assert_eq!(plugin.warnings, Vec::<String>::new());
+        for seed in [settings.first_seed, 7] {
+            let game = crate::game::Game::with_setup(None, settings.setup, seed);
+            let run = game.run_view().unwrap();
+            assert_eq!((run.health(), run.max_health()), (2, 2));
+            assert_eq!(run.setup().level, 5);
+        }
+    }
+
+    #[test]
+    fn bad_level() {
+        for value in ["9", "-1", "top"] {
+            let (settings, plugin) = from(&[("MINESWEPT_LEVEL", value)]);
+            assert_eq!(settings.setup.level, 0);
+            assert!(
+                plugin.warnings[0].contains(&format!("{value:?}")),
+                "{:?}",
+                plugin.warnings
+            );
+        }
+        let (settings, _) = from(&[]);
+        assert_eq!(settings.setup.level, 0);
+    }
+
+    #[test]
+    fn unknown_loadout() {
+        let (settings, plugin) = from(&[("MINESWEPT_LOADOUT", "knight")]);
+        assert_eq!(settings.setup, RunSetup::DEFAULT);
+        assert!(
+            plugin.warnings[0].contains("\"knight\""),
             "{:?}",
             plugin.warnings
         );

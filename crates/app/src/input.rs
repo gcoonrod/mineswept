@@ -5,10 +5,10 @@ use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use mineswept_core::{Action, Pos, TileView};
 
-use crate::config::fresh_seed;
+use crate::config::{Settings, fresh_seed};
 use crate::game::Game;
 use crate::view::Tile;
-use crate::{ClickLatency, NewGame, PlayerAction};
+use crate::{AppState, ClickLatency, LeaveRun, NewGame, PlayerAction};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, restart_on_key);
@@ -48,10 +48,26 @@ pub fn on_tile_click(
     actions.write(PlayerAction(action));
 }
 
-/// R starts a new run (or single board) with a fresh seed, at any time.
-pub fn restart_on_key(keys: Res<ButtonInput<KeyCode>>, mut new_game: MessageWriter<NewGame>) {
-    if keys.just_pressed(KeyCode::KeyR) {
-        new_game.write(NewGame { seed: fresh_seed() });
+/// R leaves the run for the profile screen, at any time. Single boards, and
+/// runs started by developer overrides, restart at once with a fresh seed.
+pub fn restart_on_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    settings: Res<Settings>,
+    state: Res<State<AppState>>,
+    mut leave: MessageWriter<LeaveRun>,
+    mut new_game: MessageWriter<NewGame>,
+) {
+    if !keys.just_pressed(KeyCode::KeyR) || *state.get() == AppState::Profile {
+        return;
+    }
+    if settings.single_board.is_some() || settings.skip_screen {
+        new_game.write(NewGame {
+            seed: fresh_seed(),
+            setup: settings.setup,
+            recorded: false,
+        });
+    } else {
+        leave.write(LeaveRun);
     }
 }
 

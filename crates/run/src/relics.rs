@@ -18,6 +18,7 @@
 
 use mineswept_core::{Board, GameRng, Pos, TileView};
 
+use crate::setup::RelicPool;
 use crate::{FLOOR_COUNT, MapPos, room_seed};
 
 /// A relic: a lasting effect on the run, owned at most once.
@@ -132,17 +133,15 @@ pub(crate) fn draw_rng(run_seed: u64, room: MapPos, draw: Draw) -> GameRng {
     GameRng::new(room_seed(run_seed, room) ^ draw.salt())
 }
 
-/// The relics not in `owned`, in [`Relic::ALL`] order.
-fn unowned(owned: &[Relic]) -> Vec<Relic> {
-    Relic::ALL
-        .into_iter()
-        .filter(|relic| !owned.contains(relic))
-        .collect()
+/// The relics in `pool` and not in `owned`, in [`Relic::ALL`] order. With
+/// the full pool, these are the relics not owned, as before pools existed.
+fn available(pool: RelicPool, owned: &[Relic]) -> Vec<Relic> {
+    pool.iter().filter(|relic| !owned.contains(relic)).collect()
 }
 
-/// The relics an elite in `room` offers: up to [`OFFER_SIZE`] not owned.
-pub(crate) fn offer(run_seed: u64, room: MapPos, owned: &[Relic]) -> Vec<Relic> {
-    let mut left = unowned(owned);
+/// The relics an elite in `room` offers: up to [`OFFER_SIZE`] available.
+pub(crate) fn offer(run_seed: u64, room: MapPos, pool: RelicPool, owned: &[Relic]) -> Vec<Relic> {
+    let mut left = available(pool, owned);
     let count = left.len().min(OFFER_SIZE);
     draw_rng(run_seed, room, Draw::Offer).partial_shuffle(&mut left, count);
     left.truncate(count);
@@ -150,31 +149,42 @@ pub(crate) fn offer(run_seed: u64, room: MapPos, owned: &[Relic]) -> Vec<Relic> 
 }
 
 /// The relic a shop in `room` stocks, if any. Whether it has one is drawn
-/// first, ignoring what is owned; then which, among the relics not owned.
-pub(crate) fn shop_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
+/// first, ignoring the pool and what is owned; then which, among the relics
+/// available.
+pub(crate) fn shop_relic(
+    run_seed: u64,
+    room: MapPos,
+    pool: RelicPool,
+    owned: &[Relic],
+) -> Option<Relic> {
     let mut rng = draw_rng(run_seed, room, Draw::Shop);
     let chance = SHOP_RELIC_CHANCE.get(room.floor).copied().unwrap_or(0);
     if rng.below(100) >= chance {
         return None;
     }
-    let left = unowned(owned);
+    let left = available(pool, owned);
     let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
     let index = usize::try_from(rng.below(count)).ok()?;
     left.get(index).copied()
 }
 
 /// The relic an event in `room` names for its relic gain: drawn uniformly
-/// among the relics not owned, or `None` when every relic is owned.
-pub(crate) fn event_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
-    let left = unowned(owned);
+/// among the relics available, or `None` when none is.
+pub(crate) fn event_relic(
+    run_seed: u64,
+    room: MapPos,
+    pool: RelicPool,
+    owned: &[Relic],
+) -> Option<Relic> {
+    let left = available(pool, owned);
     let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
     let index = usize::try_from(draw_rng(run_seed, room, Draw::Event).below(count)).ok()?;
     left.get(index).copied()
 }
 
-/// The run's maximum health.
-pub(crate) fn max_health(owned: &[Relic]) -> u8 {
-    BASE_MAX_HEALTH + u8::from(owned.contains(&Relic::Heart))
+/// The maximum health of a run at ladder `level` owning `owned`.
+pub(crate) fn max_health(owned: &[Relic], level: u8) -> u8 {
+    BASE_MAX_HEALTH - crate::ladder::max_health_cut(level) + u8::from(owned.contains(&Relic::Heart))
 }
 
 /// Gold added to each room's.

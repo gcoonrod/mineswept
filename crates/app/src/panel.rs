@@ -183,7 +183,11 @@ pub fn panel(run: RunView<'_>) -> Option<(&'static str, Vec<(PanelChoice, RowLoo
                 _ => (item_name(item), None),
             };
             let look = RowLook {
-                label: format!("{name}   {} gold   {} left", item.price(), stock.left(item)),
+                label: format!(
+                    "{name}   {} gold   {} left",
+                    run.price(item),
+                    stock.left(item)
+                ),
                 detail,
                 available: run.can_buy(item).is_ok(),
             };

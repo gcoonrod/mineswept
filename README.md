@@ -7,15 +7,19 @@ board rooms, visit shops, meet NPCs, collect relics, and carry progress between 
 
 ## Status
 
-v0.5 (encounters): runs on desktop and in the browser, descending six
+v0.6 (meta-progression): runs on desktop and in the browser, descending six
 floors of a fogged dungeon map, with health, elite rooms, and danger numbers
 and scouted rooms to read the way ahead. Rooms pay gold to spend in shops on
 healing, hint charges and relics, lasting effects that elite rooms also
 offer. Each middle floor has an encounter room: a rest, a treasure, a
 one-off event offering a trade, or a small puzzle with one safe tile to
-find. A minesweeper solver gives hints and checks every puzzle, and a
-headless simulator plays seeded boards and whole runs; the floors, the
-economy and the encounters are tuned with it. The
+find. A profile, saved on desktop and in the browser, carries progress
+between runs: runs earn milestones that unlock relics, events and the Scout
+and Hoarder loadouts, and wins open a five-level difficulty ladder, all
+chosen on a profile screen before each run. A minesweeper solver gives hints
+and checks every puzzle, and a headless simulator plays seeded boards and
+whole runs; the floors, the economy, the encounters and the ladder are tuned
+with it. The
 roadmap is in [`openspec/config.yaml`](openspec/config.yaml); planned work lives
 in [`openspec/changes/`](openspec/changes/) and finished work in
 [`openspec/specs/`](openspec/specs/).
@@ -32,6 +36,7 @@ crates/
   app/              mineswept-app: the game, rendered with Bevy
   solver/           mineswept-solver: proofs and mine chances from a player's view
   run/              mineswept-run: a seeded run across a fogged dungeon map, with health
+  meta/             mineswept-meta: the player profile kept across runs, its milestones and unlocks, and its save format
   sim/              mineswept-sim: headless play of boards and runs by agents, statistics, replays
 scripts/
   build-web.sh      browser build into target/web/
@@ -39,7 +44,7 @@ scripts/
 ```
 
 **Engine-free rule:** game rules live in crates that never depend on a game
-engine (`core`, `solver`, `run` and `sim` now; `meta` later). Only the frontend crate (`app`)
+engine (`core`, `solver`, `run`, `meta` and `sim`). Only the frontend crate (`app`)
 depends on Bevy. Frontends drive the rules with actions and render the events
 they return.
 
@@ -53,8 +58,15 @@ about two minutes; incremental builds take about a second. On Linux and macOS,
 cargo run -p mineswept-app            # add --release for a faster game
 ```
 
-The game is a run (see [Runs](#runs)) with a random seed, in a 1280x800
-window. It starts in the first room's 9x9 board with 3 health. Each mine
+The game opens, in a 1280x800 window, on the profile screen. There you choose
+the next run's loadout and [ladder level](#ladder) from those your
+[profile](#profile) has unlocked; locked ones are greyed, saying what opens
+them. Start (or Enter) begins a run (see [Runs](#runs)) with a random seed.
+The screen also shows your records and every milestone, earned or not, with
+what it unlocks, and a note if your profile can't be saved. Every run comes
+back to it, and it keeps your last choice while the game runs.
+
+A run starts in the first room's 9x9 board with 3 health. Each mine
 you reveal costs 1 health and is drawn as detonated, and the board goes on.
 Clearing a room earns 18 gold, an elite included. The HUD shows the floor, your health, your gold, the
 board's counters, your hint charges and the run's seed, and says when a room
@@ -146,7 +158,8 @@ The web build fills the browser page in the same way.
 | Left click | Reveal a hidden tile; on a revealed number, chord |
 | Right click | Flag or unflag a hidden tile |
 | Middle click | Chord: reveal around a number whose flags are all placed |
-| R | New run with a new seed, at any time |
+| R | Leave the run for the profile screen, at any time (a single board restarts at once) |
+| Enter | On the profile screen: start the run |
 | H | Hint: frame one tile and describe it in the HUD, until your next action. In a run, spends a hint charge |
 
 A hint is the first of these that exists, from the solver's analysis of what
@@ -174,11 +187,22 @@ variables.
 |---|---|
 | `MINESWEPT_SEED=N` | Seed of the first run (or single board) |
 | `MINESWEPT_BOARD=W,H,M` | Play single boards, W by H with M mines, instead of runs; invalid values warn and keep runs |
+| `MINESWEPT_LOADOUT=standard\|scout\|hoarder` | Every run, restarts included, starts at once with this [loadout](#runs) and every relic and event; an unknown value warns and keeps `standard` |
+| `MINESWEPT_LEVEL=0..5` | Every run, restarts included, starts at once at this [ladder level](#ladder); anything else warns and keeps level 0 |
+| `MINESWEPT_PROFILE=PATH` | Read and save the [profile](#saving-the-profile) at PATH instead of yours |
 | `MINESWEPT_PRESENT=vsync\|novsync\|fifo\|immediate\|mailbox` | How frames are presented (default `vsync`) |
 | `MINESWEPT_FPS_CAP=N` | Frame-rate cap when vsync is off (default 120) |
 | `MINESWEPT_NO_GUESS=1` | With `MINESWEPT_BOARD` only: every board is swapped, at the first reveal, for one that can be won without guessing (see [No-guess boards](#no-guess-boards)); the HUD then shows its seed. Runs warn and ignore it |
 | `MINESWEPT_DIAG=1` | Logs fps and frame time, focus changes, click-to-screen latency |
 | `MINESWEPT_SCRIPT="..."` | Runs the steps below, then exits (exit code 1 on a bad step) |
+
+`MINESWEPT_LOADOUT`, `MINESWEPT_LEVEL` and `MINESWEPT_SCRIPT` skip the
+profile screen: every run, R included, starts at once with the overrides'
+setup, and none is recorded in the profile (a run at a level the profile
+hasn't opened would make it unreadable). A scripted run without
+`MINESWEPT_PROFILE` plays a fresh profile that is never saved, so scripts
+never touch yours. `menu` opens the screen from a script; a run started
+there with `start` is recorded like a player's.
 
 Script steps are separated by spaces and each runs once animation is idle
 (including the pause on a cleared room before the map):
@@ -188,15 +212,18 @@ Script steps are separated by spaces and each runs once animation is idle
 | `rX,Y` `fX,Y` `cX,Y` | Send a reveal, flag toggle or chord on tile (X,Y) directly |
 | `LX,Y` `RX,Y` `MX,Y` | Click tile (X,Y) with the left, right or middle button, through normal pointer handling |
 | `key:r` `key:h` | Press the restart or hint key |
+| `menu` | Leave the run for the profile screen, as R does, even when an override skips it |
+| `loadout:NAME` `level:N` | Click that loadout (any case) or ladder level on the profile screen, through normal pointer handling. A locked one is refused and the refusal logged |
+| `start` | Click Start on the profile screen |
 | `solve` | Play the solver's moves until the current board is won or the game is over; nothing in a room without a board; in a puzzle, one proven safe reveal, its answer |
 | `enter:C` | Enter the room in column C (0 to 4) on the next floor directly |
 | `pick:C` | Click that room on the map screen, through normal pointer handling |
 | `buy:hint` `buy:heal` `buy:relic` | Click that item in the open shop's panel, through normal pointer handling. With no such row, the refusal is logged |
 | `take:NAME` | Click the relic NAME (any case, e.g. `take:heart`) in the open offer panel. With no such row, the refusal is logged |
 | `choose:N` | Click option N (from 1) in the open encounter panel. With no such row, the refusal is logged |
-| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag, then in a puzzle its goal and reward or its outcome (`puzzle:`). On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` / `S3` / `r1` / `t0` / `v2` / `p1` an entered ordinary / elite / shop / rest / treasure / event / puzzle room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room, the open shop's stock and relic, the open relic offer (`offer:`), the open encounter (`encounter:`) with one line per option, its cost and gain and whether it can be chosen, and the relics owned (`relics:`) |
+| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag, then in a puzzle its goal and reward or its outcome (`puzzle:`). On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` / `S3` / `r1` / `t0` / `v2` / `p1` an entered ordinary / elite / shop / rest / treasure / event / puzzle room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room, the open shop's stock and relic, the open relic offer (`offer:`), the open encounter (`encounter:`) with one line per option, its cost and gain and whether it can be chosen, and the relics owned (`relics:`). On the profile screen, log the loadouts and levels (`*` chosen, `(locked)`), what the chosen level adds, the records, the milestones (`[x]` earned) and any note about saving |
 | `hud` | Log the HUD and banner text |
-| `state` | Log `Playing` (a board), `Map` or `GameOver` |
+| `state` | Log `Profile` (the profile screen), `Playing` (a board), `Map` or `GameOver` |
 | `shot:PATH` | Save a screenshot to PATH and wait until it is written |
 
 For example:
@@ -204,6 +231,7 @@ For example:
 ```
 MINESWEPT_SEED=42 MINESWEPT_SCRIPT="L4,4 dump R0,0 hud state" cargo dev
 MINESWEPT_SEED=7 MINESWEPT_SCRIPT="solve dump pick:2 hud" cargo dev
+MINESWEPT_PROFILE=/tmp/p.txt MINESWEPT_SCRIPT="menu dump loadout:scout start hud" cargo dev
 ```
 
 Scripted runs need a GPU and a window. Over Screen Sharing, vsync follows the
@@ -229,7 +257,8 @@ cargo run --release -p mineswept-sim -- replay lost.replay
 | `run [--agent A] [--board W,H,M] [--games N] [--seed S] [--no-guess]` | plays N games (default 1000) whose seeds are drawn from base seed S (default 0), and prints statistics |
 | `play [--agent A] [--board W,H,M] --seed S [--out FILE] [--no-guess]` | plays the game with seed S and writes its replay to FILE, or to stdout |
 | `replay FILE` | plays a replay again and checks it ends as recorded |
-| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `runs [--agent A] [--path P] [--runs N] [--seed S] [--hints] [--skip-buy hint,heal,relic] [--buy-first hint\|heal\|relic] [--profile FILE] [--loadout L] [--relics R,...] [--events E,...] [--level N]` | plays N whole runs (default 1000) from base seed S (default 0), and prints run statistics: see [Simulated runs](#simulated-runs) |
+| `progress [--agent A] [--path P] [--runs N] [--seed S]` | plays N runs (default 200) from base seed S (default 0) with one new profile, each from the content unlocked so far, and prints the run that earned each milestone: see [Progress](#progress) |
 
 `--no-guess` plays each game on a [no-guess board](#no-guess-boards) searched
 from the game's seed, and the report adds how many were found and the attempts
@@ -348,7 +377,15 @@ board, without hints; its first reveal is the answer, which the `solver`
 always gets right. Puzzle moves count as neither guesses nor mine hits.
 `--buy-first` names an
 item it buys before any other whenever it can. `--skip-buy` names items it
-never buys, to measure what each purchase is worth.
+never buys, to measure what each purchase is worth. `--profile FILE` records
+every run in a new [profile](#profile), summarised from the batch's setup,
+and writes it to FILE after the batch; the statistics printed are the same. `--loadout standard|scout|hoarder`,
+`--relics` and `--events` (comma-separated names, such as
+`heart,purse,satchel,charm` and `herbalist,prospector,tinker`) set every
+run's [setup](#runs), and `--level N` (0 to 5) the [ladder level](#ladder);
+the header names any part that isn't the default, and an unknown name or a
+level above 5 exits with status 2. `--profile` needs level 0, since a new
+profile hasn't opened the others.
 
 **Path policies:**
 - `cautious` (default): takes the reachable room least likely to be an elite,
@@ -368,7 +405,7 @@ entered and event options chosen, and puzzles entered and solved per run,
 and the seeds
 of the first five lost runs. A run seed is not a `--seed` for `runs`, which is
 a base seed that run seeds are drawn from: `play_run(seed, agent, path, options)`
-(with the `RunOptions` of `--hints`, `--skip-buy` and `--buy-first`) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
+(with the `RunOptions` of `--hints`, `--skip-buy`, `--buy-first` and the setup) replays that run exactly, and `MINESWEPT_SEED=<seed> cargo dev` opens the
 same map and boards in the game:
 
 ```
@@ -467,7 +504,39 @@ them on floors 1 to 4. It also checks that cautious paths enter at most three
 quarters as many elites as random ones (`scouting_pays`), and the economy
 targets above, with the `solver`'s cautious paths winning at least 20 points
 more than random ones (`economy`). The `economy` targets must hold on base
-seeds 0, 1 and 2, each on its own.
+seeds 0, 1 and 2, each on its own. Last, Scout and Hoarder each win within 5 points of
+Standard (`loadouts_balanced`, see [Runs](#runs)).
+
+
+### Progress
+
+`progress` plays one new [profile](#profile) through a sequence of runs. Each
+run uses the profile's Standard setup as it stands after the runs before it,
+so the pools grow as milestones unlock content, and each run is recorded
+before the next. It prints the run, counted from 1, that earned each
+milestone, then the wins and the final pools.
+
+```
+cargo run --release -p mineswept-sim -- progress
+cargo run --release -p mineswept-sim -- progress --agent fallible
+```
+
+From base seed 0 with cautious paths and no hints:
+
+| Milestone | `solver` | `fallible` |
+|---|---|---|
+| Floor 3 | run 1 | run 1 |
+| Floor 5 | run 1 | run 4 |
+| Two elites | run 28 | not earned |
+| Three puzzles | run 15 | run 25 |
+| Three relics | run 115 | not earned |
+| Hoard | run 21 | run 21 |
+| Win | run 1 | not earned |
+
+The target, checked by the ignored release test `progression`, is that the
+`solver` earns every milestone within 200 runs. Three relics comes last:
+the cautious solver avoids elites, which offer relics, and buys few. The
+`fallible` agent never wins without hints, so it earns four in 200 runs.
 
 ## Runs
 
@@ -589,13 +658,169 @@ safe in any case: shops are never elites.)
 - **Seeds:** the map, and each room's board seed, depend only on the run's
   seed and the room's place on the map, so a seed always gives the same map
   and the same board in each room, whatever path leads there.
-- **Replay:** the run's seed and the actions played reproduce it exactly
-  (`Run::replay`).
+- **Setup:** a run is created from its seed and a setup (`RunSetup`): a
+  relic pool, an event pool and a loadout. Offers, shops, events and puzzles
+  draw only pooled relics, and the map places only pooled events: an event
+  room whose event is outside the pool holds the next pooled event not yet
+  placed, or a treasure when none is left. A pool only filters, so it never
+  moves another draw. The default setup, every relic and event with the
+  Standard loadout, is the game as before (`Run::new`).
+- **Loadouts:** what a run starts with. A loadout's relic is owned from the
+  start, whatever the pool, and never offered.
+
+  | Loadout | Starts with | `solver` wins |
+  |---|---|---|
+  | Standard | 2 hint charges | 51.1% (49.0% to 53.3%) |
+  | Scout | Compass, no hint charges | 52.5% (50.3% to 54.7%) |
+  | Hoarder | 60 gold, no hint charges | 52.2% (50.0% to 54.4%) |
+
+  Every loadout starts with 3 health. Loadouts are meant as sidegrades: with
+  the `solver` and cautious paths over 2,000 runs, each wins within 5 points
+  of Standard (the ignored release test `loadouts_balanced`). That agent
+  never spends hints, so it barely values what Scout and Hoarder give up. An
+  earlier draft, Scout with Spyglass and Hoarder trading 1 maximum health,
+  missed by +16 and −20 points.
+- **Replay:** the run's seed, its setup and the actions played reproduce it
+  exactly (`Run::replay_with`, or `Run::replay` for the default setup).
 
 The mine counts are tuned with [simulated runs](#simulated-runs): the
 `solver` agent, taking the safest-looking room, wins about half its runs, and
 the `rules` agent ends most runs by floor 4, with encounter rooms taking
 the place of some boards.
+
+### Ladder
+
+A run is played at a ladder level from 0 to 5 (`RunSetup.level`,
+`crates/run/src/ladder.rs`). Level 0 is the game as described above, and
+every seed plays as it did before levels. Each level adds one modifier, and
+keeps those of the levels below:
+
+| Level | Adds | `solver` wins |
+|---|---|---|
+| 0 | nothing | 51.1% (49.0% to 53.3%) |
+| 1 | shop prices +25%, rounded up: hint 19, healing 25, relic 38 | 50.5% (48.3% to 52.7%) |
+| 2 | 2 or 3 elites on every floor after the first, instead of 1 or 2 | 34.4% (32.4% to 36.6%) |
+| 3 | 10% more mines on floors 4 to 6 (57, 63, 119); their elite boards follow | 20.9% (19.2% to 22.7%) |
+| 4 | no starting hint charges | 20.9% (19.2% to 22.7%) |
+| 5 | maximum health 2 (3 with Heart) | 8.3% (7.2% to 9.6%) |
+
+The rates are the `solver` with cautious paths over 2,000 runs from seed 0
+(the ignored release test `ladder`). The order climbs gently, with the
+biggest step, a third of the health, last: an earlier order with −1 health
+at level 1 dropped the first level to 30%. The `solver` never spends hints,
+so it can't feel level 4, and the test exempts that level from falling;
+players who use hints do feel it. Scout and Hoarder already start without
+hints, so from level 4 Hoarder's 60 gold is pure gain over Standard.
+
+At level 2 and above, the extra elite is one more draw, so the rest of the
+map (scout sides, shops, encounters) differs from level 0's for the same
+seed. Elite chances stay exact at every level. Level 0 is always open, and
+a win at level N opens level N + 1 (see [Profile](#profile)).
+
+## Profile
+
+A profile is what a player keeps across runs (`crates/meta`). A run's events
+are folded into a summary: the ladder level it was played at, whether it was
+won, lost or abandoned, the deepest floor reached, and the elites cleared
+and puzzles solved. A profile adds summaries up into records: runs played and
+won, elites cleared and puzzles solved in total, and runs, wins and the best
+floor for each ladder level. An abandoned run counts as played, not won.
+A summary also holds the relics owned and gold held at the end, the
+loadout's included. The simulator can write one too (`runs --profile FILE`).
+
+### Saving the profile
+
+The game records a run started from the profile screen as soon as it is won
+or lost, before its last events finish playing, and when you leave it with
+R, as abandoned, if you made at least one move. A run you quit mid-way isn't
+recorded: there is no resume yet. The end banner names each milestone the
+run earned, with what it unlocks, and the level its win opened.
+
+The profile is saved after every run recorded:
+
+| Platform | Where |
+|---|---|
+| macOS | `~/Library/Application Support/Mineswept/profile.txt` |
+| Linux | `$XDG_DATA_HOME/mineswept/profile.txt`, or `~/.local/share/mineswept/profile.txt` |
+| Windows | `%APPDATA%\Mineswept\profile.txt` |
+| Browser | the page's local storage, key `mineswept-profile` |
+
+On desktop a save writes `profile.txt.tmp` and then renames it over the
+profile, so the file is always whole. At launch:
+
+- nothing saved: a fresh profile;
+- a profile that can't be read: it is kept as `profile-damaged.txt` (in the
+  browser, the key `mineswept-profile-damaged`), replacing any kept before,
+  and a fresh profile is saved in its place;
+- a profile from a newer version of the game: it is left untouched, and you
+  play a fresh profile that isn't saved;
+- storage that can't be read or found (no home folder, no local storage):
+  you play a fresh profile that isn't saved.
+
+The profile screen says which happened. A save that fails is noted there
+and retried after the next run. Browser storage belongs to the page's
+address, so a local server and a hosted page keep separate profiles, and
+clearing the site's data clears it.
+
+**Ladder levels.** Level 0 is always open, and a won run at level N opens
+level N + 1, up to 5 (`Profile::levels_unlocked`). This follows from the
+per-level records alone, so the save format needs no new lines.
+`Profile::setup(loadout, level)` refuses a loadout or a level not yet
+unlocked.
+
+**Milestones and unlocks.** A new profile has the fresh content: the relics
+Heart, Purse, Satchel and Charm, the events Herbalist, Prospector and
+Tinker, and the Standard loadout. Recording a run earns, once and for good,
+each milestone it meets, at any level and with any loadout, and each
+milestone unlocks content (`mineswept_meta::Milestone`):
+
+| Milestone | Met by | Unlocks |
+|---|---|---|
+| Floor 3 | a run reaching floor 3 | Spyglass |
+| Floor 5 | a run reaching floor 5 | Compass and the Scout loadout |
+| Two elites | a run clearing 2 elite boards | Detector |
+| Three puzzles | 3 puzzles solved over all runs | Sapper |
+| Three relics | a run ending with 3 relics | Shrine |
+| Hoard | a won or lost run ending with 100 gold or more | Idol and the Hoarder loadout |
+| Win | a won run | Lantern |
+
+`Profile::setup(loadout)` gives the [run setup](#runs) a profile allows: its
+unlocked pools with that loadout, or an error if the loadout is locked. With
+every milestone, the Standard setup is the default setup. Unlocking adds
+variety, not power: with the `solver` and cautious paths over 2,000 runs,
+the fresh pools win 54.7% against 51.1% with every relic and event, and the
+`fallible` agent with hints wins 8.0% against 8.5%. See [Progress](#progress)
+for how soon each milestone comes.
+
+A profile is saved as versioned text, one record per line:
+
+```
+mineswept-profile 2
+runs 1000
+wins 510
+elites 124
+puzzles 146
+level 0 runs 1000 wins 510 best 6
+milestone floor-3
+milestone floor-5
+milestone two-elites
+milestone three-puzzles
+milestone three-relics
+milestone hoard
+milestone win
+```
+
+Blank lines and lines starting with `#` are ignored. Reading is strict: an
+unknown key or milestone, a malformed, repeated or out-of-order line, or
+records that disagree (more wins than runs, totals that differ from the
+levels, a best floor outside 1–6, a level above 5, or runs at a level no
+win at the level below opened) is an error naming the line, if it has one. Milestones
+must agree with the records: Floor 3, Floor 5, Three puzzles and Win are
+present exactly when the records show them, Two elites needs 2 elites in
+total, and Three relics and Hoard need a run. A file from a newer format
+version is reported as such, so it can be kept rather than overwritten.
+Version 1 files, which have no milestone lines, still read, with the
+milestones their records show, and are written back as version 2.
 
 ## Web build
 

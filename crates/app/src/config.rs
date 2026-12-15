@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy::window::PresentMode;
 use mineswept_core::BoardConfig;
+use mineswept_run::RunSetup;
 
 /// Used only if the platform cannot provide randomness.
 const FALLBACK_SEED: u64 = 0x5EED_5EED_5EED_5EED;
@@ -17,6 +18,12 @@ pub struct Settings {
     pub first_seed: u64,
     /// How frames are presented to the window.
     pub present_mode: PresentMode,
+    /// The setup of runs started without the profile screen: by developer
+    /// overrides.
+    pub setup: RunSetup,
+    /// Whether runs start at once with `setup`, skipping the profile screen
+    /// and unrecorded: a developer option.
+    pub skip_screen: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +32,8 @@ impl Default for Settings {
             single_board: None,
             first_seed: fresh_seed(),
             present_mode: PresentMode::AutoVsync,
+            setup: RunSetup::DEFAULT,
+            skip_screen: false,
         }
     }
 }
@@ -53,5 +62,6 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.single_board, None);
         assert_eq!(settings.present_mode, PresentMode::AutoVsync);
+        assert_eq!(settings.setup, RunSetup::DEFAULT);
     }
 }

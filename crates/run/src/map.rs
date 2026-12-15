@@ -13,6 +13,8 @@ use mineswept_core::{BoardConfig, GameRng};
 
 use crate::FLOORS;
 use crate::encounters::{EVENT_COUNT, Event};
+use crate::ladder::floor_config;
+use crate::setup::EventPool;
 
 /// Rooms on each floor of the map.
 pub const MAP_WIDTH: usize = 5;
@@ -141,8 +143,10 @@ impl Map {
     /// The map of a run seeded with `run_seed`. It depends on nothing else.
     ///
     /// The first floor has no elites; every later floor has 1 or 2, with even
-    /// odds, in uniformly chosen columns. [`elite_chances`](crate::elite_chances)
-    /// restates these rules: change both together.
+    /// odds, in uniformly chosen columns (2 or 3 from ladder level
+    /// [`CROWDED`](crate::ladder::CROWDED) up: see [`Map::generate_with`]).
+    /// [`elite_chances`](crate::elite_chances) restates these rules: change
+    /// both together.
     ///
     /// Each room also gets a scout side, drawn after every elite so that the
     /// elites of a seed never move: see [`Map::scouted`]. Last come the
@@ -150,19 +154,34 @@ impl Map {
     /// one ([`has_shop`]) puts it in a column without an elite, uniformly.
     /// After the shops come the encounter rooms, so that nothing before them
     /// moves: see [`ENCOUNTER_CHANCE`].
+    ///
+    /// Every event may be placed: a run's event pool
+    /// ([`RunSetup`](crate::RunSetup)) changes no draw, only the kind of an
+    /// event room whose event is outside it, which then holds the first
+    /// pooled event not yet placed, in shuffled order, or else a treasure.
     #[must_use]
     pub fn generate(run_seed: u64) -> Self {
-        Self::generate_with(run_seed, EncounterTables::DEFAULT)
+        Self::generate_with(run_seed, EncounterTables::DEFAULT, EventPool::FULL, 0)
     }
 
-    /// [`Map::generate`], with the given encounter tables.
-    pub(crate) fn generate_with(run_seed: u64, tables: EncounterTables) -> Self {
+    /// [`Map::generate`], with the given encounter tables and event pool, at
+    /// ladder `level`. Each floor after the first draws its elite count as
+    /// at level 0, plus [`extra_elites`](crate::ladder::extra_elites), so
+    /// levels below [`CROWDED`](crate::ladder::CROWDED) make the same maps.
+    pub(crate) fn generate_with(
+        run_seed: u64,
+        tables: EncounterTables,
+        pool: EventPool,
+        level: u8,
+    ) -> Self {
         let mut rng = GameRng::new(run_seed ^ MAP_SALT);
         let mut elites = [[false; MAP_WIDTH]; FLOOR_COUNT];
         // Draw order is part of the map format: floors in order, each its
         // count and then its columns. Later draws must come after these.
         for row in elites.iter_mut().skip(1) {
-            let count = 1 + usize::try_from(rng.below(2)).expect("0 or 1");
+            let count = 1
+                + usize::try_from(rng.below(2)).expect("0 or 1")
+                + crate::ladder::extra_elites(level);
             let mut columns: [usize; MAP_WIDTH] = core::array::from_fn(|column| column);
             rng.partial_shuffle(&mut columns, count);
             for &column in &columns[..count] {
@@ -223,11 +242,13 @@ impl Map {
                 .expect("the pick is below the total weight");
             kinds[floor] = Some((free[index], kind));
         }
-        // Then one shuffle of the events, whatever the tables hold, giving
-        // each floor its own slot: no event repeats, and tuning one floor
-        // never changes another floor's event.
+        // Then one shuffle of the events, whatever the tables and the pool
+        // hold, giving each floor its own slot: no event repeats, and tuning
+        // one floor never changes another floor's event. Nothing is drawn
+        // after it, so the pool, applied here, moves no draw.
         let mut events = Event::ALL;
         rng.partial_shuffle(&mut events, EVENT_COUNT);
+        let mut placed = EventPool::EMPTY;
         for (floor, encounter) in encounters.iter_mut().enumerate() {
             let Some((column, kind)) = kinds[floor] else {
                 continue;
@@ -235,7 +256,16 @@ impl Map {
             let kind = match kind {
                 0 => Encounter::Rest,
                 1 => Encounter::Treasure,
-                2 => Encounter::Event(events[floor]),
+                2 => {
+                    let open = |event: Event| pool.contains(event) && !placed.contains(event);
+                    let event = Some(events[floor])
+                        .filter(|&event| open(event))
+                        .or_else(|| events.into_iter().find(|&event| open(event)));
+                    event.map_or(Encounter::Treasure, |event| {
+                        placed = placed.with(event);
+                        Encounter::Event(event)
+                    })
+                }
                 _ => Encounter::Puzzle,
             };
             *encounter = Some((column, kind));
@@ -357,15 +387,16 @@ fn neighbours(pos: MapPos) -> impl Iterator<Item = MapPos> {
         .filter(move |&n| n != pos && n.on_map())
 }
 
-/// The board of an elite room on `floor`: the floor's size, with half again
-/// as many mines (at least one more).
+/// The board of an elite room on `floor` at ladder `level`: the floor's
+/// ordinary board ([`floor_config`]), with half again as many mines (at
+/// least one more).
 ///
 /// # Panics
 ///
 /// Panics if `floor` is not below [`FLOOR_COUNT`].
 #[must_use]
-pub const fn elite_config(floor: usize) -> BoardConfig {
-    let ordinary = FLOORS[floor];
+pub const fn elite_config(floor: usize, level: u8) -> BoardConfig {
+    let ordinary = floor_config(floor, level);
     let extra = if ordinary.mines / 2 > 1 {
         ordinary.mines / 2
     } else {
@@ -374,17 +405,17 @@ pub const fn elite_config(floor: usize) -> BoardConfig {
     BoardConfig::new(ordinary.width, ordinary.height, ordinary.mines + extra)
 }
 
-/// The board size and mine count of a room of `kind` on `floor`, if it has
-/// a board.
+/// The board size and mine count of a room of `kind` on `floor` at ladder
+/// `level`, if it has a board.
 ///
 /// # Panics
 ///
 /// Panics if `floor` is not below [`FLOOR_COUNT`].
 #[must_use]
-pub const fn room_config(floor: usize, kind: RoomKind) -> Option<BoardConfig> {
+pub const fn room_config(floor: usize, kind: RoomKind, level: u8) -> Option<BoardConfig> {
     match kind {
-        RoomKind::Ordinary | RoomKind::Shop => Some(FLOORS[floor]),
-        RoomKind::Elite => Some(elite_config(floor)),
+        RoomKind::Ordinary | RoomKind::Shop => Some(floor_config(floor, level)),
+        RoomKind::Elite => Some(elite_config(floor, level)),
         RoomKind::Encounter(_) => None,
     }
 }

@@ -4,9 +4,11 @@
 use std::fmt;
 
 use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng, TileView};
+use mineswept_meta::{Profile, RunSummary, Tally};
 use mineswept_run::{
-    Cost, Encounter, EncounterOption, FLOOR_COUNT, Gain, MAP_WIDTH, MapPos, Relic, RoomKind, Run,
-    RunAction, RunEvent, RunRejection, RunStatus, RunView, ShopItem, elite_chances,
+    Cost, Encounter, EncounterOption, Event, EventPool, FLOOR_COUNT, Gain, Loadout, MAP_WIDTH,
+    MapPos, Relic, RelicPool, RoomKind, Run, RunAction, RunEvent, RunRejection, RunSetup,
+    RunStatus, RunView, ShopItem, elite_chances,
 };
 use mineswept_solver::{HintKind, hint};
 
@@ -211,6 +213,13 @@ pub struct RunRecord {
     pub puzzle_gold: u32,
     /// Hint charges gained from solved puzzles.
     pub puzzle_hints: u32,
+    /// What a profile records of the run, summarised from its setup, at
+    /// its ladder level.
+    pub summary: RunSummary,
+    /// Folds the run's events into `summary`.
+    tally: Tally,
+    /// The run's ladder level, which sets shop prices.
+    level: u8,
 }
 
 impl RunRecord {
@@ -293,6 +302,8 @@ pub struct RunOptions {
     /// A shop item bought before any other whenever it can be, unless
     /// skipped.
     pub first: Option<ShopItem>,
+    /// The pools and loadout the run is created from.
+    pub setup: RunSetup,
 }
 
 impl RunOptions {
@@ -303,6 +314,7 @@ impl RunOptions {
             hints: true,
             skip: Skip::NONE,
             first: None,
+            setup: RunSetup::DEFAULT,
         }
     }
 
@@ -366,10 +378,14 @@ fn board_config(run: &Run) -> BoardConfig {
 }
 
 impl RunRecord {
-    /// A record of a run not yet played.
-    fn new(seed: u64) -> Self {
+    /// A record of a run from `setup` not yet played.
+    fn new(seed: u64, setup: RunSetup) -> Self {
+        let tally = Tally::with_setup(setup);
         Self {
             seed,
+            summary: tally.summary(),
+            tally,
+            level: setup.level,
             actions: Vec::new(),
             outcome: RunOutcome::Won,
             floor: 0,
@@ -408,6 +424,8 @@ impl RunRecord {
     /// puzzle open and unanswered when the action was played, if any: a
     /// mine revealed in it is no mine hit.
     fn count(&mut self, event: &RunEvent, bought_here: &mut bool, puzzle: Option<Gain>) {
+        self.tally.observe(event);
+        self.summary = self.tally.summary();
         match *event {
             RunEvent::Board(GameEvent::MineHit { .. }) => {
                 self.mines_hit += u32::from(puzzle.is_none());
@@ -431,7 +449,7 @@ impl RunRecord {
             RunEvent::ShopOpened { .. } => *bought_here = false,
             RunEvent::Bought { item, .. } => {
                 *bought_here = true;
-                self.gold_spent += item.price();
+                self.gold_spent += item.price_at(self.level);
                 match item {
                     ShopItem::Hint => self.hints_bought += 1,
                     ShopItem::Heal => self.heals_bought += 1,
@@ -506,11 +524,11 @@ fn encounter_choice(
 #[must_use]
 pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions) -> RunRecord {
     let hints = options.hints;
-    let mut run = Run::new(seed);
+    let mut run = Run::with_setup(seed, options.setup);
     let mut policy = path.build(seed);
     let mut room_agent = agent.build(room_agent_seed(seed, 0));
     let mut room_actions = 0;
-    let mut record = RunRecord::new(seed);
+    let mut record = RunRecord::new(seed, options.setup);
     // Whether the open shop sold anything on this visit.
     let mut bought_here = false;
     record.outcome = loop {
@@ -678,6 +696,8 @@ pub struct RunBatchReport {
     pub puzzles_solved: u64,
     /// The seeds of the first [`KEPT_LOSSES`] lost runs, in play order.
     pub first_losses: Vec<u64>,
+    /// Every run recorded in one new profile, in play order.
+    pub profile: Profile,
 }
 
 #[expect(
@@ -897,10 +917,12 @@ pub fn run_runs(
         puzzles: 0,
         puzzles_solved: 0,
         first_losses: Vec::new(),
+        profile: Profile::new(),
     };
     for _ in 0..runs {
         let seed = seeds.next_u64();
         let record = play_run(seed, agent, path, options);
+        report.profile.record(&record.summary);
         report.floors_cleared += record.floors_cleared() as u64;
         report.shop_visits += u64::from(record.shop_visits);
         report.shop_buys += u64::from(record.shop_buys);
@@ -971,6 +993,59 @@ pub fn item_from_name(name: &str) -> Option<ShopItem> {
         .find(|&item| item_name(item) == name)
 }
 
+/// The lower-case name of `loadout`, as `--loadout` takes it.
+#[must_use]
+pub fn loadout_name(loadout: Loadout) -> String {
+    loadout.name().to_lowercase()
+}
+
+/// The loadout named `name` in lower case, as `--loadout` takes it.
+#[must_use]
+pub fn loadout_from_name(name: &str) -> Option<Loadout> {
+    Loadout::ALL
+        .into_iter()
+        .find(|&loadout| loadout_name(loadout) == name)
+}
+
+/// The relic named `name` in lower case, as `--relics` takes it.
+#[must_use]
+pub fn relic_from_name(name: &str) -> Option<Relic> {
+    Relic::ALL
+        .into_iter()
+        .find(|relic| relic.name().to_lowercase() == name)
+}
+
+/// The event named `name` in lower case, as `--events` takes it.
+#[must_use]
+pub fn event_from_name(name: &str) -> Option<Event> {
+    Event::ALL
+        .into_iter()
+        .find(|event| event.name().to_lowercase() == name)
+}
+
+/// The header's words for `setup`: empty for the default, else its
+/// loadout, if not Standard, each pool that isn't full, and its ladder
+/// level, if not 0.
+fn setup_text(setup: RunSetup) -> String {
+    let names = |names: Vec<&str>| names.join("+").to_lowercase();
+    let mut parts = Vec::new();
+    if setup.loadout != Loadout::Standard {
+        parts.push(format!(", loadout {}", loadout_name(setup.loadout)));
+    }
+    if setup.relics != RelicPool::FULL {
+        let relics = names(setup.relics.iter().map(Relic::name).collect());
+        parts.push(format!(", relics {relics}"));
+    }
+    if setup.events != EventPool::FULL {
+        let events = names(setup.events.iter().map(Event::name).collect());
+        parts.push(format!(", events {events}"));
+    }
+    if setup.level > 0 {
+        parts.push(format!(", level {}", setup.level));
+    }
+    parts.concat()
+}
+
 fn percent(fraction: f64) -> String {
     format!("{:.1}%", fraction * 100.0)
 }
@@ -1038,9 +1113,10 @@ impl fmt::Display for RunBatchReport {
         let first = self.options.first.map_or_else(String::new, |item| {
             format!(", buying {} first", item_name(item))
         });
+        let setup = setup_text(self.options.setup);
         writeln!(
             f,
-            "agent {}, path {}{hints}{skip}{first}, {} runs, base seed {}",
+            "agent {}, path {}{hints}{skip}{first}{setup}, {} runs, base seed {}",
             self.agent, self.path, self.runs, self.base_seed
         )?;
         writeln!(
@@ -1112,8 +1188,10 @@ impl fmt::Display for RunBatchReport {
 
 #[cfg(test)]
 mod tests {
+    use mineswept_meta::Ending;
+    use mineswept_run::ladder::NO_HINTS;
     use mineswept_run::relics::SATCHEL_HINTS;
-    use mineswept_run::{BASE_MAX_HEALTH, Event, STARTING_HINTS, Stock};
+    use mineswept_run::{BASE_MAX_HEALTH, Event, MAX_LEVEL, STARTING_HINTS, Stock};
 
     use super::*;
 
@@ -1204,6 +1282,7 @@ mod tests {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Heal),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         let (bought, gold, _) = shop_visit(2, 40, Stock::FULL, skip_heal);
         assert_eq!(bought, [ShopItem::Hint, ShopItem::Hint]);
@@ -1216,6 +1295,7 @@ mod tests {
                 .with(ShopItem::Heal)
                 .with(ShopItem::Relic),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         let stock = Stock::with_relic(Some(Relic::Heart));
         assert_eq!(shop_visit(2, 500, stock, all), (vec![], 500, false));
@@ -1252,6 +1332,7 @@ mod tests {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Relic),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         assert!(!shop_visit(3, 30, stock, skip_relic).2);
         // Healing at full health, and charges with hints off, are not
@@ -1266,6 +1347,7 @@ mod tests {
             hints: true,
             skip: Skip::NONE.with(ShopItem::Hint).with(ShopItem::Heal),
             first: None,
+            setup: RunSetup::DEFAULT,
         };
         let mut visits = 0;
         for seed in 0..30 {
@@ -1431,7 +1513,7 @@ mod tests {
     fn event_health_is_no_mine_hit() {
         // A Prospector's health cost counts as an event choice, never a
         // mine hit.
-        let mut record = RunRecord::new(0);
+        let mut record = RunRecord::new(0, RunSetup::DEFAULT);
         let option = Encounter::Event(Event::Prospector).options()[0];
         let mut bought = false;
         for event in [
@@ -1452,7 +1534,7 @@ mod tests {
 
     #[test]
     fn failed_puzzle_is_no_mine_hit() {
-        let mut record = RunRecord::new(0);
+        let mut record = RunRecord::new(0, RunSetup::DEFAULT);
         let mut bought = false;
         let room = MapPos::new(1, 0);
         let reward = Gain::Gold(40);
@@ -1526,6 +1608,97 @@ mod tests {
         assert!(text.contains("puzzles solved per run"), "{text}");
     }
 
+    /// Runs with a setup gain only pooled relics, place only pooled events,
+    /// and replay from their seed and setup.
+    #[test]
+    fn setup_runs_stay_in_their_pools() {
+        let relics = [Relic::Heart, Relic::Purse, Relic::Satchel, Relic::Charm];
+        let events = [Event::Herbalist, Event::Prospector, Event::Tinker];
+        let setup = RunSetup {
+            relics: relics.into_iter().collect(),
+            events: events.into_iter().collect(),
+            loadout: Loadout::Hoarder,
+            level: 0,
+        };
+        let options = RunOptions {
+            setup,
+            ..RunOptions::default()
+        };
+        let mut gained = 0;
+        for seed in 0..40 {
+            let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
+            let (run, _) = Run::replay_with(seed, setup, &record.actions).unwrap();
+            assert_eq!(run.view().setup(), setup);
+            assert!(
+                run.view()
+                    .relics()
+                    .iter()
+                    .all(|relic| relics.contains(relic))
+            );
+            gained += run.view().relics().len();
+            for floor in 0..FLOOR_COUNT {
+                for column in 0..MAP_WIDTH {
+                    if let mineswept_run::MapTile::Entered {
+                        kind: RoomKind::Encounter(Encounter::Event(event)),
+                        ..
+                    } = run.view().map().tile(MapPos::new(floor, column))
+                    {
+                        assert!(events.contains(&event), "seed {seed}: {event:?}");
+                    }
+                }
+            }
+        }
+        assert!(gained > 0);
+    }
+
+    #[test]
+    fn profile_recorded() {
+        let report = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            300,
+            0,
+        );
+        let profile = &report.profile;
+        assert_eq!(profile.runs, 300);
+        assert_eq!(profile.wins, u64::from(report.won));
+        let level = profile.levels[&0];
+        assert_eq!((level.runs, level.wins), (profile.runs, profile.wins));
+        assert_eq!(profile.levels.len(), 1);
+        // Elites cleared, not entered: a run can end in an elite room.
+        assert!(
+            profile.elites > 0 && profile.elites <= report.elites,
+            "{}",
+            profile.elites
+        );
+        assert_eq!(profile.puzzles, report.puzzles_solved);
+        assert!(report.won > 0);
+        assert_eq!(level.best_floor, 6);
+    }
+
+    #[test]
+    fn summaries_match_runs() {
+        for seed in 0..30 {
+            let record = play_run(
+                seed,
+                AgentKind::Rules,
+                PathKind::Random,
+                RunOptions::default(),
+            );
+            let summary = record.summary;
+            assert_eq!(usize::from(summary.floor), record.floor + 1, "seed {seed}");
+            let ending = match record.outcome {
+                RunOutcome::Won => Ending::Won,
+                RunOutcome::Lost => Ending::Lost,
+                RunOutcome::Abandoned(_) => Ending::Abandoned,
+            };
+            assert_eq!(summary.ending, ending, "seed {seed}");
+            assert_eq!(summary.puzzles, record.puzzles_solved, "seed {seed}");
+            assert!(summary.elites <= record.elites, "seed {seed}");
+        }
+    }
+
     #[test]
     fn encounters_counted() {
         let report = run_runs(
@@ -1557,6 +1730,7 @@ mod tests {
                     hints,
                     skip: Skip::NONE,
                     first: None,
+                    setup: RunSetup::DEFAULT,
                 };
                 let record = play_run(seed, AgentKind::Solver, PathKind::Cautious, options);
                 let (run, events) = Run::replay(seed, &record.actions).unwrap();
@@ -1864,6 +2038,7 @@ mod tests {
                     hints: true,
                     skip,
                     first,
+                    setup: RunSetup::DEFAULT,
                 },
                 2_000,
                 base_seed,
@@ -1962,6 +2137,80 @@ mod tests {
             "rules end early in {}",
             rules.ended_before(4)
         );
+    }
+
+    /// Loadouts are sidegrades: with the solver and cautious paths over
+    /// 2,000 runs, Scout and Hoarder each win within 5 points of Standard.
+    /// Run in release with
+    /// `cargo test --release -p mineswept-sim -- --ignored loadouts_balanced`.
+    #[test]
+    #[ignore = "plays 6,000 runs: release builds only"]
+    fn loadouts_balanced() {
+        let rate = |loadout| {
+            let options = RunOptions {
+                setup: RunSetup::with_loadout(loadout),
+                ..RunOptions::default()
+            };
+            let report = run_runs(AgentKind::Solver, PathKind::Cautious, options, 2_000, 0);
+            let (low, high) = report.win_interval();
+            println!(
+                "{:<8} wins {:.1}% (95% CI {:.1}% to {:.1}%)",
+                loadout.name(),
+                report.win_rate() * 100.0,
+                low * 100.0,
+                high * 100.0
+            );
+            report.win_rate()
+        };
+        let standard = rate(Loadout::Standard);
+        let misses: Vec<String> = [Loadout::Scout, Loadout::Hoarder]
+            .into_iter()
+            .filter_map(|loadout| {
+                let gap = (rate(loadout) - standard) * 100.0;
+                (gap.abs() > 5.0).then(|| format!("{} is {gap:+.1} points", loadout.name()))
+            })
+            .collect();
+        assert!(misses.is_empty(), "{}", misses.join("; "));
+    }
+
+    /// Each ladder level is at least as hard as the one below: over 2,000
+    /// runs at each level with the solver and cautious paths, no level wins
+    /// more often than the one below, levels 1, 2, 3 and 5 win less (the
+    /// solver never spends hints, so it can't feel level 4's), and level 5
+    /// still wins at least 5%. Run in release with
+    /// `cargo test --release -p mineswept-sim -- --ignored ladder`.
+    #[test]
+    #[ignore = "plays 12,000 runs: release builds only"]
+    fn ladder() {
+        let rates: Vec<f64> = (0..=MAX_LEVEL)
+            .map(|level| {
+                let options = RunOptions {
+                    setup: RunSetup::DEFAULT.at_level(level),
+                    ..RunOptions::default()
+                };
+                let report = run_runs(AgentKind::Solver, PathKind::Cautious, options, 2_000, 0);
+                let (low, high) = report.win_interval();
+                println!(
+                    "level {level} wins {:.1}% (95% CI {:.1}% to {:.1}%)",
+                    report.win_rate() * 100.0,
+                    low * 100.0,
+                    high * 100.0
+                );
+                report.win_rate()
+            })
+            .collect();
+        let mut misses = Vec::new();
+        for level in 1..=usize::from(MAX_LEVEL) {
+            let (below, here) = (rates[level - 1], rates[level]);
+            let must_fall = level != usize::from(NO_HINTS);
+            if here > below || (must_fall && here >= below) {
+                misses.push(format!("level {level} is not below level {}", level - 1));
+            }
+        }
+        if rates[usize::from(MAX_LEVEL)] < 0.05 {
+            misses.push("level 5 wins under 5%".to_owned());
+        }
+        assert!(misses.is_empty(), "{}", misses.join("; "));
     }
 
     /// Reading the map pays: with scouted danger numbers, cautious paths

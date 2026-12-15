@@ -1,0 +1,102 @@
+# Spec Delta: profile
+
+## Purpose
+
+What a player keeps across runs: the summary of each run, the records a profile adds up from those summaries, and the versioned text format the profile is saved in.
+
+## ADDED Requirements
+
+### Requirement: Run summaries
+A run SHALL be summarised from its events and the ladder level it was played at. A summary SHALL hold:
+- the level;
+- how the run ended: won after `RunWon`, lost after `RunLost`, and abandoned when the events hold neither;
+- the deepest floor reached, counted from 1, where the start room's floor is floor 1;
+- the number of elite rooms whose boards were won;
+- the number of puzzles answered with a safe tile.
+
+The same events and level SHALL always give the same summary.
+
+#### Scenario: Won run
+- **WHEN** a run's events end with `RunWon` on the last of 6 floors
+- **THEN** its summary says won, with floor 6 reached
+
+#### Scenario: Lost run
+- **WHEN** a run's events end with `RunLost` while on floor 3
+- **THEN** its summary says lost, with floor 3 reached
+
+#### Scenario: Abandoned run
+- **WHEN** a run's events hold neither `RunWon` nor `RunLost`
+- **THEN** its summary says abandoned, with the deepest floor whose room was entered
+
+#### Scenario: Elites and puzzles counted
+- **WHEN** a run won 2 elite boards, solved 1 puzzle and failed another
+- **THEN** its summary counts 2 elites cleared and 1 puzzle solved
+
+### Requirement: Profile records
+A profile SHALL keep these totals: runs played, runs won, elites cleared and puzzles solved. For each ladder level played at, it SHALL also keep runs played, runs won and the best floor reached. A new profile SHALL have every record at 0 and no levels.
+
+#### Scenario: New profile
+- **WHEN** a profile is created
+- **THEN** its four totals are 0 and it has no levels
+
+### Requirement: Recording a run
+Recording a summary in a profile SHALL:
+- add 1 to runs played in total and at the summary's level;
+- add 1 to runs won, in both places, when the run was won;
+- add the summary's elites and puzzles to the totals;
+- raise the level's best floor to the summary's floor if it is deeper.
+
+Abandoned runs SHALL count as played and SHALL NOT count as won.
+
+#### Scenario: First run recorded
+- **WHEN** a lost run at level 0 reaching floor 3, with 1 elite cleared, is recorded in a new profile
+- **THEN** the profile has 1 run played, 0 won, 1 elite cleared, and level 0 with 1 run, 0 won and best floor 3
+
+#### Scenario: Best floor only rises
+- **WHEN** a level 0 run reaching floor 2 is recorded in a profile whose level 0 best floor is 4
+- **THEN** the level 0 best floor stays 4 and runs played rises by 1
+
+#### Scenario: Abandoned run recorded
+- **WHEN** an abandoned run is recorded
+- **THEN** runs played rises by 1 and runs won does not
+
+### Requirement: Profile save format
+A profile SHALL be saved as UTF-8 text, one record per line. The first line SHALL be `mineswept-profile` followed by the format version, which is 1. The lines after it SHALL be:
+- `runs N`, `wins N`, `elites N` and `puzzles N` for the totals, each exactly once;
+- `level L runs N wins N best F` for each level played at, in increasing order of L.
+
+Blank lines and lines starting with `#` SHALL be ignored. Writing SHALL produce exactly the lines above, so equal profiles give equal text.
+
+#### Scenario: Written profile
+- **WHEN** a profile with 12 runs, 3 wins, 15 elites, 7 puzzles, and level 0 with 12 runs, 3 wins and best floor 6 is written
+- **THEN** the text is the header line `mineswept-profile 1` followed by `runs 12`, `wins 3`, `elites 15`, `puzzles 7` and `level 0 runs 12 wins 3 best 6`
+
+#### Scenario: New profile written
+- **WHEN** a new profile is written
+- **THEN** the text has the header and the four totals at 0, and no level lines
+
+### Requirement: Reading a saved profile
+Reading the text a profile was written as SHALL give back an equal profile. Reading SHALL fail, saying what is wrong and on which line, when the text has no header or a different first word, or has an unknown key, a malformed or out-of-range number, a missing or repeated total, or a repeated or out-of-order level.
+
+#### Scenario: Round trip
+- **WHEN** any profile built by recording summaries is written and read back
+- **THEN** the profile read equals the profile written
+
+#### Scenario: Unknown key
+- **WHEN** a saved profile has a line `gems 4`
+- **THEN** reading fails, naming the line and the unknown key
+
+#### Scenario: Comments ignored
+- **WHEN** a saved profile has blank lines and lines starting with `#` between its records
+- **THEN** it reads as the same profile as without them
+
+### Requirement: Damaged and newer profiles
+Reading SHALL fail with a newer-version error, apart from every other error, when the version is above 1, so that a newer build's file is not overwritten. Reading SHALL fail, naming what disagrees, when the records disagree: more wins than runs, totals that differ from the sums over levels, or a level's best floor outside 1 to the number of floors.
+
+#### Scenario: Newer version
+- **WHEN** text starting `mineswept-profile 2` is read
+- **THEN** reading fails with a newer-version error naming version 2
+
+#### Scenario: Records disagree
+- **WHEN** a saved profile has `runs 5` and a single level line with `runs 4`
+- **THEN** reading fails, saying the totals differ from the levels

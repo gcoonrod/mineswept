@@ -3600,26 +3600,37 @@ dependencies = [
 
 [[package]]
 name = "mineswept-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bevy",
  "getrandom",
  "mineswept-core",
+ "mineswept-meta",
  "mineswept-run",
  "mineswept-solver",
+ "web-sys",
 ]
 
 [[package]]
 name = "mineswept-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "rand_chacha",
 ]
 
 [[package]]
+name = "mineswept-meta"
+version = "0.6.0"
+dependencies = [
+ "mineswept-core",
+ "mineswept-run",
+ "mineswept-solver",
+]
+
+[[package]]
 name = "mineswept-run"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mineswept-core",
  "mineswept-solver",
@@ -3627,16 +3638,17 @@ dependencies = [
 
 [[package]]
 name = "mineswept-sim"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mineswept-core",
+ "mineswept-meta",
  "mineswept-run",
  "mineswept-solver",
 ]
 
 [[package]]
 name = "mineswept-solver"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mineswept-core",
 ]

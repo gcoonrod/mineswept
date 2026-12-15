@@ -1,7 +1,7 @@
 //! Tests of runs on real seeded boards. The solver (a dev-dependency) plays
 //! where a test needs a room won.
 
-use mineswept_core::{Action, BoardStatus, GameRng, Pos, Rejection, TileView};
+use mineswept_core::{Action, BoardConfig, BoardStatus, GameRng, Pos, Rejection, TileView};
 use mineswept_solver::analyse;
 
 use super::*;
@@ -122,7 +122,20 @@ fn new_run() {
 
 #[test]
 fn floors_never_get_easier() {
-    for pair in FLOORS.windows(2) {
+    for level in 0..=MAX_LEVEL {
+        let floors: Vec<_> = (0..FLOOR_COUNT).map(|f| floor_config(f, level)).collect();
+        floors_harder_with_depth(&floors);
+    }
+    assert_eq!(
+        (0..FLOOR_COUNT)
+            .map(|f| floor_config(f, 0))
+            .collect::<Vec<_>>(),
+        FLOORS
+    );
+}
+
+fn floors_harder_with_depth(floors: &[BoardConfig]) {
+    for pair in floors.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         assert!(b.tile_count() >= a.tile_count(), "{a:?} -> {b:?}");
         // b.mines / b.tiles >= a.mines / a.tiles, without division.
@@ -132,7 +145,7 @@ fn floors_never_get_easier() {
             "{a:?} -> {b:?}"
         );
     }
-    for config in FLOORS {
+    for config in floors {
         assert!(config.validate().is_ok(), "{config:?}");
     }
 }
@@ -192,7 +205,7 @@ fn same_boards_however_played() {
 #[test]
 fn reveals_report_board_events() {
     let mut run = Run::new(3);
-    let mut board = room_board(3, start(), RoomKind::Ordinary).unwrap();
+    let mut board = room_board(3, start(), RoomKind::Ordinary, 0).unwrap();
     let expected: Vec<RunEvent> = board
         .apply(Action::Reveal(pos(4, 4)))
         .unwrap()
@@ -340,7 +353,7 @@ fn next_room() {
             room,
             kind: map.kind(room),
             danger: map.danger(room),
-            board: room_config(1, map.kind(room)).map(|config| (config, room_seed(21, room))),
+            board: room_config(1, map.kind(room), 0).map(|config| (config, room_seed(21, room))),
         }]
     );
     assert_eq!(run.view().floor(), 1);
@@ -379,7 +392,7 @@ fn unreachable_rooms_are_refused() {
 /// Moves `run` to `room` on the last floor, as if the path there was played.
 fn jump_to(run: &mut Run, room: MapPos) {
     run.path.push(room);
-    run.board = room_board(run.seed, room, run.map.kind(room));
+    run.board = room_board(run.seed, room, run.map.kind(room), run.setup.level);
 }
 
 #[test]
@@ -669,8 +682,8 @@ fn elite_rooms_get_elite_boards() {
         else {
             panic!("{entered:?}");
         };
-        assert_eq!((kind, config), (RoomKind::Elite, elite_config(1)));
-        assert_eq!(run.board.as_ref().unwrap().config(), elite_config(1));
+        assert_eq!((kind, config), (RoomKind::Elite, elite_config(1, 0)));
+        assert_eq!(run.board.as_ref().unwrap().config(), elite_config(1, 0));
         seen = true;
     }
     assert!(seen, "no elite next to the start in 20 seeds");
@@ -902,7 +915,7 @@ mod map {
     #[test]
     fn shop_boards_are_ordinary() {
         for (floor, &config) in FLOORS.iter().enumerate() {
-            assert_eq!(room_config(floor, RoomKind::Shop), Some(config));
+            assert_eq!(room_config(floor, RoomKind::Shop, 0), Some(config));
         }
     }
 
@@ -946,12 +959,12 @@ mod map {
     fn elite_configs() {
         let expected = [(10, 15), (14, 21), (28, 42), (51, 76), (57, 85), (108, 162)];
         for (floor, (ordinary, elite)) in expected.into_iter().enumerate() {
-            let (o, e) = (FLOORS[floor], elite_config(floor));
+            let (o, e) = (FLOORS[floor], elite_config(floor, 0));
             assert_eq!((o.mines, e.mines), (ordinary, elite), "floor {floor}");
             assert_eq!((e.width, e.height), (o.width, o.height));
             assert!(e.validate().is_ok(), "{e:?}");
-            assert_eq!(room_config(floor, RoomKind::Ordinary), Some(o));
-            assert_eq!(room_config(floor, RoomKind::Elite), Some(e));
+            assert_eq!(room_config(floor, RoomKind::Ordinary, 0), Some(o));
+            assert_eq!(room_config(floor, RoomKind::Elite, 0), Some(e));
         }
     }
 }
@@ -1266,10 +1279,10 @@ mod relic_effects {
                 .all(|r| offer.iter().filter(|&o| o == r).count() == 1)
         );
         let room = run.view().position();
-        assert_eq!(offer, relics::offer(run.seed, room, &[]));
+        assert_eq!(offer, relics::offer(run.seed, room, RelicPool::FULL, &[]));
         // Different rooms and seeds draw differently.
-        let other = relics::offer(run.seed + 1, room, &[]);
-        let elsewhere = relics::offer(run.seed, MapPos::new(2, room.column), &[]);
+        let other = relics::offer(run.seed + 1, room, RelicPool::FULL, &[]);
+        let elsewhere = relics::offer(run.seed, MapPos::new(2, room.column), RelicPool::FULL, &[]);
         assert!(other != offer || elsewhere != offer);
     }
 
@@ -1314,10 +1327,13 @@ mod relic_effects {
     fn offers_shrink_as_relics_run_out() {
         let room = MapPos::new(1, 2);
         let six = &Relic::ALL[..6];
-        let offer = relics::offer(5, room, six);
+        let offer = relics::offer(5, room, RelicPool::FULL, six);
         assert_eq!(offer.len(), 2);
         assert!(offer.iter().all(|r| !six.contains(r)));
-        assert_eq!(relics::offer(5, room, &Relic::ALL), Vec::new());
+        assert_eq!(
+            relics::offer(5, room, RelicPool::FULL, &Relic::ALL),
+            Vec::new()
+        );
         // With every relic owned, an elite offers nothing.
         let mut run = Run::new(0);
         run.health = 100;
@@ -1351,7 +1367,7 @@ mod relic_effects {
             };
             let room = MapPos::new(FLOOR_COUNT - 1, column);
             run.path.push(room);
-            run.board = room_board(run.seed, room, run.map.kind(room));
+            run.board = room_board(run.seed, room, run.map.kind(room), run.setup.level);
             let (_, events) = clear_room(&mut run);
             assert_eq!(events.last(), Some(&RunEvent::RunWon));
             assert!(
@@ -1595,14 +1611,17 @@ mod relic_effects {
             let map = Map::generate(seed);
             for floor in (1..FLOOR_COUNT).filter(|&f| has_shop(f)) {
                 let room = MapPos::new(floor, map.shop(floor).unwrap());
-                let relic = relics::shop_relic(seed, room, &[]);
+                let relic = relics::shop_relic(seed, room, RelicPool::FULL, &[]);
                 stocked[floor] += u32::from(relic.is_some());
                 // Whether it has one doesn't depend on what is owned.
                 let owned = &Relic::ALL[..7];
-                let other = relics::shop_relic(seed, room, owned);
+                let other = relics::shop_relic(seed, room, RelicPool::FULL, owned);
                 assert_eq!(other.is_some(), relic.is_some());
                 assert!(other.is_none_or(|r| !owned.contains(&r)));
-                assert_eq!(relics::shop_relic(seed, room, &Relic::ALL), None);
+                assert_eq!(
+                    relics::shop_relic(seed, room, RelicPool::FULL, &Relic::ALL),
+                    None
+                );
             }
         }
         assert_eq!(relics::SHOP_RELIC_CHANCE[0], 0);
@@ -1922,7 +1941,7 @@ mod encounter_map {
                 let mut weighted = EncounterTables::DEFAULT;
                 weighted.weights[floor] = [5, 1, 0, 0];
                 for (changed, tables) in [(true, tables), (false, weighted)] {
-                    let map = Map::generate_with(seed, tables);
+                    let map = Map::generate_with(seed, tables, EventPool::FULL, 0);
                     for f in 0..FLOOR_COUNT {
                         assert_eq!(map.shop(f), plain.shop(f));
                         for c in 0..MAP_WIDTH {
@@ -2334,7 +2353,12 @@ mod encounter_rooms {
         assert_eq!(named[0], named[1]);
         assert_eq!(
             named[0],
-            relics::event_relic(run.seed, MapPos::new(1, column), &run.relics)
+            relics::event_relic(
+                run.seed,
+                MapPos::new(1, column),
+                RelicPool::FULL,
+                &run.relics
+            )
         );
     }
 
@@ -2366,7 +2390,7 @@ mod encounter_rooms {
         tables.chance[last] = 100;
         tables.weights[last] = [1, 1, 0, 0];
         let mut run = Run::new(5);
-        run.map = Map::generate_with(5, tables);
+        run.map = Map::generate_with(5, tables, EventPool::FULL, 0);
         let (column, kind) = run.map.encounter(last).unwrap();
         run.path.push(MapPos::new(last - 1, column));
         run.board = None;
@@ -2404,7 +2428,7 @@ mod puzzles {
 
     #[test]
     fn puzzle_board() {
-        let puzzle = Puzzle::generate(1, MapPos::new(2, 1), &[]);
+        let puzzle = Puzzle::generate(1, MapPos::new(2, 1), RelicPool::FULL, &[]);
         let board = puzzle.board().view();
         assert_eq!(
             (board.width(), board.height(), board.mine_count()),
@@ -2425,7 +2449,7 @@ mod puzzles {
             for floor in 1..=4 {
                 #[allow(clippy::cast_possible_truncation)] // below 5
                 let room = MapPos::new(floor, (seed % 5) as usize);
-                let puzzle = Puzzle::generate(seed, room, &[]);
+                let puzzle = Puzzle::generate(seed, room, RelicPool::FULL, &[]);
                 let analysis = analyse(puzzle.board().view());
                 assert!(analysis.is_exact(), "seed {seed}, {room:?}");
                 assert!(
@@ -2444,16 +2468,24 @@ mod puzzles {
     #[test]
     fn same_seed_same_puzzle() {
         let room = MapPos::new(3, 4);
-        let a = Puzzle::generate(77, room, &[]);
-        let b = Puzzle::generate(77, room, &[]);
+        let a = Puzzle::generate(77, room, RelicPool::FULL, &[]);
+        let b = Puzzle::generate(77, room, RelicPool::FULL, &[]);
         assert_eq!(a, b);
-        assert_ne!(a.board(), Puzzle::generate(78, room, &[]).board());
+        assert_ne!(
+            a.board(),
+            Puzzle::generate(78, room, RelicPool::FULL, &[]).board()
+        );
     }
 
     /// The first seed whose puzzle in `room` would reward a relic.
     fn relic_seed(room: MapPos) -> u64 {
         (0..1_000)
-            .find(|&seed| Puzzle::generate(seed, room, &[]).view().reward == Gain::Relic)
+            .find(|&seed| {
+                Puzzle::generate(seed, room, RelicPool::FULL, &[])
+                    .view()
+                    .reward
+                    == Gain::Relic
+            })
             .expect("a relic reward within 1,000 seeds")
     }
 
@@ -2461,7 +2493,11 @@ mod puzzles {
     fn rewards() {
         let room = MapPos::new(1, 0);
         let rewards: Vec<Gain> = (0..300)
-            .map(|seed| Puzzle::generate(seed, room, &[]).view().reward)
+            .map(|seed| {
+                Puzzle::generate(seed, room, RelicPool::FULL, &[])
+                    .view()
+                    .reward
+            })
             .collect();
         for reward in [
             Gain::Gold(PUZZLE_GOLD),
@@ -2477,10 +2513,10 @@ mod puzzles {
     fn relic_reward_named() {
         let room = MapPos::new(1, 0);
         let seed = relic_seed(room);
-        let view = Puzzle::generate(seed, room, &[]).view();
+        let view = Puzzle::generate(seed, room, RelicPool::FULL, &[]).view();
         assert!(view.relic.is_some());
         let owned = [view.relic.unwrap()];
-        let again = Puzzle::generate(seed, room, &owned).view();
+        let again = Puzzle::generate(seed, room, RelicPool::FULL, &owned).view();
         assert_eq!(again.reward, Gain::Relic);
         assert_ne!(again.relic, view.relic);
     }
@@ -2489,7 +2525,7 @@ mod puzzles {
     fn no_relic_left() {
         let room = MapPos::new(1, 0);
         let seed = relic_seed(room);
-        let view = Puzzle::generate(seed, room, &Relic::ALL).view();
+        let view = Puzzle::generate(seed, room, RelicPool::FULL, &Relic::ALL).view();
         assert_eq!(view.reward, Gain::Gold(PUZZLE_GOLD));
         assert_eq!(view.relic, None);
     }
@@ -2751,5 +2787,609 @@ mod puzzle_rooms {
         let events = run.apply(reveal(proven_safe(&run))).unwrap();
         assert!(events.contains(&RunEvent::RelicTaken { relic }));
         assert!(run.relics.contains(&relic));
+    }
+}
+
+mod setups {
+    use super::*;
+    use crate::map::EncounterTables;
+    use crate::relics::{OFFER_SIZE, SHOP_RELIC_CHANCE, draw_rng};
+
+    const FOUR: [Relic; 4] = [Relic::Heart, Relic::Purse, Relic::Satchel, Relic::Charm];
+
+    fn four() -> RelicPool {
+        FOUR.into_iter().collect()
+    }
+
+    #[test]
+    fn default_setup() {
+        let setup = RunSetup::default();
+        assert_eq!(setup.relics, RelicPool::FULL);
+        assert_eq!(setup.events, EventPool::FULL);
+        assert_eq!(setup.loadout, Loadout::Standard);
+        for seed in 0..100 {
+            assert_eq!(Run::new(seed), Run::with_setup(seed, setup), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn setup_shown() {
+        let setup = RunSetup {
+            relics: four(),
+            ..RunSetup::with_loadout(Loadout::Scout)
+        };
+        let run = Run::with_setup(3, setup);
+        assert_eq!(run.view().setup(), setup);
+        assert_eq!(run.view().setup().loadout, Loadout::Scout);
+        assert_eq!(run.view().setup().relics.iter().collect::<Vec<_>>(), FOUR);
+    }
+
+    #[test]
+    fn pools_round_trip() {
+        assert_eq!(RelicPool::FULL.iter().collect::<Vec<_>>(), Relic::ALL);
+        assert_eq!(EventPool::FULL.iter().collect::<Vec<_>>(), Event::ALL);
+        assert_eq!(RelicPool::EMPTY.iter().count(), 0);
+        for mask in 0..(1u16 << Relic::ALL.len()) {
+            let relics: Vec<Relic> = Relic::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|&(index, _)| mask & (1 << index) != 0)
+                .map(|(_, relic)| relic)
+                .collect();
+            let pool: RelicPool = relics.iter().copied().collect();
+            assert_eq!(pool.iter().collect::<Vec<_>>(), relics);
+            assert!(relics.iter().all(|&relic| pool.contains(relic)));
+            assert_eq!(pool.iter().collect::<RelicPool>(), pool);
+        }
+        for mask in 0..(1u16 << Event::ALL.len()) {
+            let events: Vec<Event> = Event::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|&(index, _)| mask & (1 << index) != 0)
+                .map(|(_, event)| event)
+                .collect();
+            let pool: EventPool = events.iter().copied().collect();
+            assert_eq!(pool.iter().collect::<Vec<_>>(), events);
+        }
+    }
+
+    /// Plays a run with the solver, entering a random reachable room each
+    /// floor, taking the first relic offered, buying what it can and
+    /// choosing a random option. Calls `check` after every action.
+    fn play(run: &mut Run, rng: &mut GameRng, check: &mut dyn FnMut(&Run)) -> Vec<RunAction> {
+        let mut actions = Vec::new();
+        check(run);
+        while run.view().status() == RunStatus::InProgress {
+            let (played, _) = clear_room(run);
+            actions.extend(played);
+            check(run);
+            if run.view().status() != RunStatus::InProgress {
+                break;
+            }
+            let mut extra = Vec::new();
+            if let Some(&relic) = run.view().offer().and_then(<[Relic]>::first) {
+                extra.push(RunAction::TakeRelic(relic));
+            }
+            for item in [ShopItem::Relic, ShopItem::Heal, ShopItem::Hint] {
+                if run.view().can_buy(item).is_ok() {
+                    extra.push(RunAction::Buy(item));
+                }
+            }
+            if let Some(encounter) = run.view().encounter() {
+                let count = encounter.options().len() as u64;
+                let pick = usize::try_from(rng.below(count)).unwrap();
+                if run.view().can_choose(pick).is_ok() {
+                    extra.push(RunAction::Choose(pick));
+                }
+            }
+            for action in extra {
+                if run.apply(action).is_ok() {
+                    actions.push(action);
+                    check(run);
+                }
+            }
+            let next = random_reachable(run, rng);
+            run.apply(next).unwrap();
+            actions.push(next);
+            check(run);
+        }
+        actions
+    }
+
+    #[test]
+    fn replay_with_a_setup() {
+        let setup = RunSetup {
+            relics: four(),
+            events: [Event::Herbalist, Event::Tinker].into_iter().collect(),
+            loadout: Loadout::Hoarder,
+            level: MAX_LEVEL,
+        };
+        for seed in 0..10 {
+            let mut run = Run::with_setup(seed, setup);
+            let mut rng = GameRng::new(seed);
+            let actions = play(&mut run, &mut rng, &mut |_| {});
+            let (replayed, _) = Run::replay_with(seed, setup, &actions).unwrap();
+            assert_eq!(replayed, run, "seed {seed}");
+            let mut again = Run::with_setup(seed, setup);
+            let mut events = Vec::new();
+            for &action in &actions {
+                events.extend(again.apply(action).unwrap());
+            }
+            let (_, replayed_events) = Run::replay_with(seed, setup, &actions).unwrap();
+            assert_eq!(replayed_events, events, "seed {seed}");
+        }
+    }
+
+    /// The relic draws as they were before pools: from the relics not owned.
+    mod before_pools {
+        use super::*;
+
+        fn unowned(owned: &[Relic]) -> Vec<Relic> {
+            Relic::ALL
+                .into_iter()
+                .filter(|relic| !owned.contains(relic))
+                .collect()
+        }
+
+        pub(super) fn offer(run_seed: u64, room: MapPos, owned: &[Relic]) -> Vec<Relic> {
+            let mut left = unowned(owned);
+            let count = left.len().min(OFFER_SIZE);
+            draw_rng(run_seed, room, relics::Draw::Offer).partial_shuffle(&mut left, count);
+            left.truncate(count);
+            left
+        }
+
+        pub(super) fn shop_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
+            let mut rng = draw_rng(run_seed, room, relics::Draw::Shop);
+            let chance = SHOP_RELIC_CHANCE.get(room.floor).copied().unwrap_or(0);
+            if rng.below(100) >= chance {
+                return None;
+            }
+            let left = unowned(owned);
+            let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
+            left.get(usize::try_from(rng.below(count)).ok()?).copied()
+        }
+
+        pub(super) fn event_relic(run_seed: u64, room: MapPos, owned: &[Relic]) -> Option<Relic> {
+            let left = unowned(owned);
+            let count = u64::try_from(left.len()).ok().filter(|&n| n > 0)?;
+            let rng = draw_rng(run_seed, room, relics::Draw::Event).below(count);
+            left.get(usize::try_from(rng).ok()?).copied()
+        }
+    }
+
+    #[test]
+    fn full_relic_pool_unchanged() {
+        let owned_sets: [&[Relic]; 4] = [
+            &[],
+            &[Relic::Spyglass],
+            &[Relic::Heart, Relic::Charm, Relic::Lantern],
+            &Relic::ALL,
+        ];
+        let full = RelicPool::FULL;
+        for seed in 0..1_000 {
+            for floor in 0..FLOOR_COUNT {
+                for column in 0..MAP_WIDTH {
+                    let room = MapPos::new(floor, column);
+                    for owned in owned_sets {
+                        assert_eq!(
+                            relics::offer(seed, room, full, owned),
+                            before_pools::offer(seed, room, owned)
+                        );
+                        assert_eq!(
+                            relics::shop_relic(seed, room, full, owned),
+                            before_pools::shop_relic(seed, room, owned)
+                        );
+                        assert_eq!(
+                            relics::event_relic(seed, room, full, owned),
+                            before_pools::event_relic(seed, room, owned)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_pooled_relics() {
+        let setup = RunSetup {
+            relics: four(),
+            ..RunSetup::default()
+        };
+        let (mut offers, mut stocked, mut named) = (0, 0, 0);
+        for seed in 0..60 {
+            let mut run = Run::with_setup(seed, setup);
+            let mut rng = GameRng::new(seed ^ 0xF00D);
+            play(&mut run, &mut rng, &mut |run| {
+                let view = run.view();
+                let mut seen: Vec<Relic> = view.relics().to_vec();
+                if let Some(offer) = view.offer() {
+                    offers += usize::from(!offer.is_empty());
+                    seen.extend_from_slice(offer);
+                }
+                if let Some(relic) = view.shop().and_then(|stock| stock.relic) {
+                    stocked += 1;
+                    seen.push(relic);
+                }
+                if let Some(relic) = view.encounter_relic() {
+                    named += 1;
+                    seen.push(relic);
+                }
+                if let Some(relic) = view.puzzle().and_then(|puzzle| puzzle.relic) {
+                    named += 1;
+                    seen.push(relic);
+                }
+                assert!(
+                    seen.iter().all(|relic| FOUR.contains(relic)),
+                    "seed {seed}: {seen:?}"
+                );
+            });
+        }
+        assert!(
+            offers > 0 && stocked > 0 && named > 0,
+            "{offers} {stocked} {named}"
+        );
+    }
+
+    #[test]
+    fn relic_pool_used_up() {
+        let pool = four();
+        let room = MapPos::new(2, 1);
+        for seed in 0..200 {
+            assert_eq!(relics::offer(seed, room, pool, &FOUR), Vec::new());
+            assert_eq!(relics::shop_relic(seed, room, pool, &FOUR), None);
+            assert_eq!(relics::event_relic(seed, room, pool, &FOUR), None);
+            assert_eq!(relics::offer(seed, room, RelicPool::EMPTY, &[]), Vec::new());
+        }
+        // And in a run: an elite won with the pool owned offers nothing.
+        let (seed, elite) = (0..5_000)
+            .find_map(|seed| {
+                let map = Map::generate(seed);
+                Map::reachable(start())
+                    .find(|&room| map.kind(room) == RoomKind::Elite)
+                    .map(|room| (seed, room))
+            })
+            .unwrap();
+        let setup = RunSetup {
+            relics: pool,
+            ..RunSetup::default()
+        };
+        let mut run = Run::with_setup(seed, setup);
+        clear_room(&mut run);
+        run.relics = FOUR.to_vec();
+        run.health = 9;
+        run.apply(RunAction::Enter(elite.column)).unwrap();
+        clear_room(&mut run);
+        assert_eq!(run.view().status(), RunStatus::InProgress);
+        assert!(run.cleared());
+        assert_eq!(
+            run.view().offer(),
+            None,
+            "no offer opens, as with every relic owned"
+        );
+    }
+
+    fn event_rooms(map: &Map) -> Vec<Option<Event>> {
+        (0..FLOOR_COUNT)
+            .filter_map(|floor| match map.encounter(floor) {
+                Some((_, Encounter::Event(event))) => Some(Some(event)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn same_layout(map: &Map, plain: &Map) {
+        for floor in 0..FLOOR_COUNT {
+            assert_eq!(map.shop(floor), plain.shop(floor));
+            assert_eq!(
+                map.encounter(floor).map(|(column, _)| column),
+                plain.encounter(floor).map(|(column, _)| column)
+            );
+            for column in 0..MAP_WIDTH {
+                let pos = MapPos::new(floor, column);
+                assert_eq!(map.scouted(pos), plain.scouted(pos));
+                assert_eq!(
+                    map.kind(pos) == RoomKind::Elite,
+                    plain.kind(pos) == RoomKind::Elite
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_pooled_events() {
+        let three = [Event::Herbalist, Event::Prospector, Event::Tinker];
+        let pool: EventPool = three.into_iter().collect();
+        let mut placed = 0;
+        for seed in 0..10_000 {
+            let map = Map::generate_with(seed, EncounterTables::DEFAULT, pool, 0);
+            let mut seen = Vec::new();
+            for floor in 0..FLOOR_COUNT {
+                if let Some((_, Encounter::Event(event))) = map.encounter(floor) {
+                    assert!(three.contains(&event), "seed {seed}: {event:?}");
+                    assert!(!seen.contains(&event), "seed {seed}: {event:?} twice");
+                    seen.push(event);
+                }
+            }
+            placed += seen.len();
+        }
+        assert!(placed > 0);
+    }
+
+    /// A seed whose map has two event rooms: found by searching, kept here
+    /// so the test needs no search.
+    const TWO_EVENT_SEED: u64 = 1;
+
+    #[test]
+    fn event_pool_used_up() {
+        let plain = Map::generate(TWO_EVENT_SEED);
+        let events = event_rooms(&plain);
+        assert_eq!(events.len(), 2, "seed {TWO_EVENT_SEED} has {events:?}");
+        let pool = EventPool::EMPTY.with(Event::Idol);
+        let map = Map::generate_with(TWO_EVENT_SEED, EncounterTables::DEFAULT, pool, 0);
+        let kinds: Vec<Encounter> = (0..FLOOR_COUNT)
+            .filter(|&floor| matches!(plain.encounter(floor), Some((_, Encounter::Event(_)))))
+            .map(|floor| map.encounter(floor).unwrap().1)
+            .collect();
+        assert_eq!(kinds, [Encounter::Event(Event::Idol), Encounter::Treasure]);
+        same_layout(&map, &plain);
+    }
+
+    #[test]
+    fn full_event_pool_unchanged() {
+        for seed in 0..1_000 {
+            let map = Map::generate_with(seed, EncounterTables::DEFAULT, EventPool::FULL, 0);
+            assert_eq!(map, Map::generate(seed));
+            assert_eq!(Run::new(seed).map, map);
+        }
+    }
+
+    #[test]
+    fn pools_dont_move_the_map() {
+        let pools = [
+            EventPool::EMPTY,
+            EventPool::EMPTY.with(Event::Shrine),
+            [Event::Herbalist, Event::Prospector, Event::Tinker]
+                .into_iter()
+                .collect(),
+            EventPool::FULL,
+        ];
+        for seed in 0..500 {
+            let plain = Map::generate(seed);
+            for pool in pools {
+                let map = Map::generate_with(seed, EncounterTables::DEFAULT, pool, 0);
+                same_layout(&map, &plain);
+                for floor in 0..FLOOR_COUNT {
+                    // Only event rooms may change, and only their event.
+                    match plain.encounter(floor) {
+                        Some((_, Encounter::Event(_))) => assert!(matches!(
+                            map.encounter(floor),
+                            Some((_, Encounter::Event(_) | Encounter::Treasure))
+                        )),
+                        other => assert_eq!(map.encounter(floor), other),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standard_has_no_relics() {
+        let run = Run::with_setup(4, RunSetup::with_loadout(Loadout::Standard));
+        assert_eq!(run.view().relics(), []);
+        assert_eq!(run.view().health(), STARTING_HEALTH);
+        assert_eq!(run.view().hint_charges(), STARTING_HINTS);
+        assert_eq!(run.view().gold(), 0);
+    }
+
+    #[test]
+    fn scout() {
+        for seed in 0..20 {
+            let run = Run::with_setup(seed, RunSetup::with_loadout(Loadout::Scout));
+            assert_eq!(run.view().relics(), [Relic::Compass]);
+            assert_eq!(run.view().hint_charges(), 0);
+            assert_eq!(run.view().health(), STARTING_HEALTH);
+            assert_eq!(run.view().gold(), 0);
+            // Compass acts from the first room: shops three floors ahead.
+            let known: Vec<usize> = (0..FLOOR_COUNT)
+                .filter(|&f| (0..MAP_WIDTH).any(|c| run.view().map().known_shop(MapPos::new(f, c))))
+                .collect();
+            assert_eq!(known, [1, 2, 3], "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn hoarder() {
+        let run = Run::with_setup(4, RunSetup::with_loadout(Loadout::Hoarder));
+        assert_eq!(run.view().gold(), HOARDER_GOLD);
+        assert_eq!(HOARDER_GOLD, 60);
+        assert_eq!(run.view().hint_charges(), 0);
+        assert_eq!(run.view().health(), STARTING_HEALTH);
+        assert_eq!(run.view().max_health(), BASE_MAX_HEALTH);
+        assert_eq!(run.view().relics(), []);
+    }
+
+    #[test]
+    fn starting_relic_outside_the_pool() {
+        let setup = RunSetup {
+            relics: four(),
+            ..RunSetup::with_loadout(Loadout::Scout)
+        };
+        assert!(!setup.relics.contains(Relic::Compass));
+        let run = Run::with_setup(2, setup);
+        assert_eq!(run.view().relics(), [Relic::Compass]);
+    }
+
+    /// A Scout run's draws never name its Compass, whatever room.
+    #[test]
+    fn scout_never_offered_compass() {
+        let setup = RunSetup::with_loadout(Loadout::Scout);
+        for seed in 0..1_000 {
+            let run = Run::with_setup(seed, setup);
+            for floor in 0..FLOOR_COUNT {
+                for column in 0..MAP_WIDTH {
+                    let room = MapPos::new(floor, column);
+                    let (pool, owned) = (run.setup.relics, run.view().relics());
+                    assert!(!relics::offer(seed, room, pool, owned).contains(&Relic::Compass));
+                    assert_ne!(
+                        relics::shop_relic(seed, room, pool, owned),
+                        Some(Relic::Compass)
+                    );
+                    assert_ne!(
+                        relics::event_relic(seed, room, pool, owned),
+                        Some(Relic::Compass)
+                    );
+                }
+            }
+        }
+    }
+}
+
+mod ladder_rules {
+    use super::*;
+    use crate::ladder;
+
+    fn at_level(seed: u64, loadout: Loadout, level: u8) -> Run {
+        Run::with_setup(seed, RunSetup::with_loadout(loadout).at_level(level))
+    }
+
+    #[test]
+    fn frail_health() {
+        for level in ladder::FRAIL..=MAX_LEVEL {
+            let mut run = at_level(3, Loadout::Standard, level);
+            assert_eq!((run.view().health(), run.view().max_health()), (2, 2));
+            run.take_relic(Relic::Heart);
+            assert_eq!((run.view().health(), run.view().max_health()), (3, 3));
+        }
+        let run = at_level(3, Loadout::Standard, ladder::FRAIL - 1);
+        assert_eq!(run.view().max_health(), STARTING_HEALTH);
+    }
+
+    #[test]
+    fn healing_caps_at_the_levels_maximum() {
+        let (mut run, _) = shops::at_open_shop();
+        run.setup.level = ladder::FRAIL;
+        run.take_relic(Relic::Heart);
+        run.health = 1;
+        run.gold = 100;
+        run.apply(RunAction::Buy(ShopItem::Heal)).unwrap();
+        assert_eq!((run.view().health(), run.view().max_health()), (3, 3));
+        assert_eq!(
+            run.view().can_buy(ShopItem::Heal),
+            Err(RunRejection::SoldOut)
+        );
+    }
+
+    #[test]
+    fn level_3_elite_board() {
+        assert_eq!(elite_config(3, ladder::DENSE), BoardConfig::new(16, 16, 85));
+        assert_eq!(elite_config(3, 2), elite_config(3, 0));
+        // A run at level 3 plays it in its floor 4 elite rooms.
+        for seed in 0..200 {
+            let mut run = at_level(seed, Loadout::Standard, ladder::DENSE);
+            let Some(column) =
+                (0..MAP_WIDTH).find(|&c| run.map.kind(MapPos::new(3, c)) == RoomKind::Elite)
+            else {
+                continue;
+            };
+            run.health = u8::MAX;
+            jump_to(&mut run, MapPos::new(3, column));
+            assert_eq!(
+                run.board.as_ref().unwrap().config(),
+                BoardConfig::new(16, 16, 85)
+            );
+            return;
+        }
+        panic!("no floor 4 elite in 200 seeds");
+    }
+
+    #[test]
+    fn no_starting_hints() {
+        let top = ladder::NO_HINTS;
+        for loadout in Loadout::ALL {
+            assert_eq!(
+                at_level(1, loadout, top).view().hint_charges(),
+                0,
+                "{loadout:?}"
+            );
+            assert_eq!(
+                at_level(1, loadout, top - 1).view().hint_charges(),
+                loadout.hint_charges(),
+                "{loadout:?}"
+            );
+        }
+    }
+
+    fn elites_on(map: &Map, floor: usize) -> usize {
+        (0..MAP_WIDTH)
+            .filter(|&c| map.kind(MapPos::new(floor, c)) == RoomKind::Elite)
+            .count()
+    }
+
+    #[test]
+    fn more_elites_up_the_ladder() {
+        let mut counts = [0; 4];
+        for seed in 0..500 {
+            let map = at_level(seed, Loadout::Standard, ladder::CROWDED).map;
+            assert_eq!(elites_on(&map, 0), 0, "seed {seed}");
+            for floor in 1..FLOOR_COUNT {
+                let elites = elites_on(&map, floor);
+                assert!((2..=3).contains(&elites), "seed {seed} floor {floor}");
+                counts[elites] += 1;
+                if has_shop(floor) {
+                    let shop = map.shop(floor).expect("a shop column is free");
+                    assert_ne!(map.kind(MapPos::new(floor, shop)), RoomKind::Elite);
+                }
+            }
+        }
+        assert!(counts[2] > 0 && counts[3] > 0, "{counts:?}");
+    }
+
+    #[test]
+    fn levels_0_and_1_share_maps() {
+        for seed in 0..200 {
+            let map = Map::generate(seed);
+            for level in 0..ladder::CROWDED {
+                assert_eq!(at_level(seed, Loadout::Standard, level).map, map);
+            }
+        }
+    }
+
+    #[test]
+    fn pricier_shops() {
+        let (mut run, _) = shops::at_open_shop();
+        let prices = |run: &Run| ShopItem::ALL.map(|item| run.view().price(item));
+        assert_eq!(prices(&run), [HINT_PRICE, HEAL_PRICE, RELIC_PRICE]);
+        assert_eq!(prices(&run), [15, 20, 30]);
+        run.setup.level = ladder::PRICEY;
+        assert_eq!(prices(&run), [19, 25, 38]);
+        run.gold = 40;
+        let charges = run.view().hint_charges();
+        run.apply(RunAction::Buy(ShopItem::Hint)).unwrap();
+        assert_eq!(run.view().gold(), 21);
+        assert_eq!(run.view().hint_charges(), charges + 1);
+        // 19 gold buys a hint charge up the ladder, and 18 doesn't.
+        run.gold = 18;
+        let before = run.clone();
+        assert_eq!(
+            run.apply(RunAction::Buy(ShopItem::Hint)),
+            Err(RunRejection::NotEnoughGold)
+        );
+        assert_eq!(run, before);
+    }
+
+    #[test]
+    fn level_shown() {
+        let run = at_level(2, Loadout::Standard, 2);
+        assert_eq!(run.view().setup().level, 2);
+        assert_eq!(run.view().map().level(), 2);
+        assert_eq!(
+            RunSetup::with_loadout(Loadout::Standard).at_level(0),
+            RunSetup::DEFAULT
+        );
+        assert_eq!(
+            Run::with_setup(7, RunSetup::DEFAULT.at_level(0)),
+            Run::new(7)
+        );
     }
 }

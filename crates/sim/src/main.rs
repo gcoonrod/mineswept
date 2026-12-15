@@ -7,9 +7,11 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use mineswept_core::BoardConfig;
+use mineswept_run::{EventPool, MAX_LEVEL, RelicPool, RunSetup};
 use mineswept_sim::{
-    AgentKind, Boards, PathKind, Replay, RunOptions, Skip, board_spec, item_from_name, parse_board,
-    play_boards, record_text, run_batch, run_runs,
+    AgentKind, Boards, PathKind, Replay, RunOptions, Skip, board_spec, event_from_name,
+    item_from_name, loadout_from_name, parse_board, play_boards, progress, record_text,
+    relic_from_name, run_batch, run_runs,
 };
 
 const USAGE: &str = "\
@@ -18,22 +20,37 @@ usage:
   mineswept-sim play   [--agent rules|random|solver|fallible] [--board W,H,M] --seed S [--out FILE] [--no-guess]
   mineswept-sim replay FILE
   mineswept-sim runs   [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S] [--hints]
-                       [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic]
+                       [--skip-buy hint,heal,relic] [--buy-first hint|heal|relic] [--profile FILE]
+                       [--loadout standard|scout|hoarder] [--relics R,R,...] [--events E,E,...] [--level 0-5]
+  mineswept-sim progress [--agent rules|random|solver|fallible] [--path random|cautious] [--runs N] [--seed S]
 
   run     play N seeded games (default 1000, base seed 0) and print statistics
   play    play the game with seed S and write its replay to FILE or stdout
   replay  play a replay file again and check it ends as recorded
   runs    play N seeded runs (default 1000, base seed 0) and print statistics:
           the agent plays each room, the path policy picks the next room
+  progress play N seeded runs (default 200, base seed 0) from one new profile,
+          each with the content unlocked so far, and print the run that
+          earned each milestone
 
-  --agent defaults to rules, but to solver for runs; --path to cautious
+  --agent defaults to rules, but to solver for runs and progress; --path to
+          cautious
   --board defaults to 9,9,10 (W wide, H high, M mines)
   --no-guess swaps each board, at its first reveal, for one that can be won
              without guessing, searched from the game's seed
   --hints    in runs, spends a hint charge instead of each guess while any
              are left, and plays the hint
   --skip-buy in runs, never buys these shop items (comma-separated)
-  --buy-first in runs, buys this shop item before any other whenever it can";
+  --buy-first in runs, buys this shop item before any other whenever it can
+  --profile  in runs, records every run in a new player profile and writes
+             it to FILE after the batch, replacing any file there
+  --loadout  in runs, what each run starts with (default standard)
+  --relics   in runs, the only relics runs may draw (comma-separated, e.g.
+             heart,purse,satchel,charm; default every relic)
+  --events   in runs, the only events maps may place (comma-separated, e.g.
+             herbalist,prospector,tinker; default every event)
+  --level    in runs, the ladder level every run is played at, 0 to 5
+             (default 0); not with --profile above 0";
 
 /// Why the command failed.
 enum Failure {
@@ -75,8 +92,25 @@ fn run(args: &[String]) -> Result<(), Failure> {
         )?),
         "runs" => runs_command(&Flags::parse(
             rest,
-            &["agent", "path", "runs", "seed", "skip-buy", "buy-first"],
+            &[
+                "agent",
+                "path",
+                "runs",
+                "seed",
+                "skip-buy",
+                "buy-first",
+                "profile",
+                "loadout",
+                "relics",
+                "events",
+                "level",
+            ],
             &["hints"],
+        )?),
+        "progress" => progress_command(&Flags::parse(
+            rest,
+            &["agent", "path", "runs", "seed"],
+            &[],
         )?),
         "replay" => match rest {
             [file] => replay_command(file),
@@ -145,6 +179,42 @@ impl Flags {
         parse_board(self.get("board").unwrap_or("9,9,10")).map_err(Failure::Usage)
     }
 
+    /// The run setup from `--loadout`, `--relics` and `--events`.
+    fn setup(&self) -> Result<RunSetup, Failure> {
+        let mut setup = RunSetup::DEFAULT;
+        if let Some(name) = self.get("loadout") {
+            setup.loadout = loadout_from_name(name)
+                .ok_or_else(|| Failure::Usage(format!("unknown loadout {name:?}")))?;
+        }
+        if let Some(list) = self.get("relics") {
+            setup.relics = list
+                .split(',')
+                .map(|name| {
+                    relic_from_name(name)
+                        .ok_or_else(|| Failure::Usage(format!("unknown relic {name:?}")))
+                })
+                .collect::<Result<RelicPool, _>>()?;
+        }
+        if let Some(list) = self.get("events") {
+            setup.events = list
+                .split(',')
+                .map(|name| {
+                    event_from_name(name)
+                        .ok_or_else(|| Failure::Usage(format!("unknown event {name:?}")))
+                })
+                .collect::<Result<EventPool, _>>()?;
+        }
+        if let Some(level) = self.number::<u8>("level")? {
+            if level > MAX_LEVEL {
+                return Err(Failure::Usage(format!(
+                    "--level {level} is above the ladder (0 to {MAX_LEVEL})"
+                )));
+            }
+            setup.level = level;
+        }
+        Ok(setup)
+    }
+
     fn number<T: std::str::FromStr>(&self, key: &str) -> Result<Option<T>, Failure> {
         self.get(key)
             .map(|value| {
@@ -181,6 +251,7 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
         hints: flags.0.contains_key("hints"),
         skip: Skip::NONE,
         first: None,
+        setup: flags.setup()?,
     };
     if let Some(list) = flags.get("skip-buy") {
         for name in list.split(',') {
@@ -194,7 +265,30 @@ fn runs_command(flags: &Flags) -> Result<(), Failure> {
             .ok_or_else(|| Failure::Usage(format!("unknown shop item {name:?}")))?;
         options.first = Some(item);
     }
-    emit(&run_runs(agent, path, options, runs, seed).to_string())
+    if options.setup.level > 0 && flags.get("profile").is_some() {
+        return Err(Failure::Usage(format!(
+            "--profile needs level 0: a new profile hasn't opened level {}",
+            options.setup.level
+        )));
+    }
+    let report = run_runs(agent, path, options, runs, seed);
+    emit(&report.to_string())?;
+    if let Some(path) = flags.get("profile") {
+        fs::write(path, report.profile.to_text())
+            .map_err(|error| Failure::Failed(format!("cannot write profile {path}: {error}")))?;
+    }
+    Ok(())
+}
+
+fn progress_command(flags: &Flags) -> Result<(), Failure> {
+    let agent = flags.agent_or("solver")?;
+    let path = flags.path()?;
+    let runs = flags.number::<u32>("runs")?.unwrap_or(200);
+    if runs == 0 {
+        return Err(Failure::Usage("--runs must be at least 1".into()));
+    }
+    let seed = flags.number::<u64>("seed")?.unwrap_or(0);
+    emit(&progress(agent, path, runs, seed).to_string())
 }
 
 fn play_command(flags: &Flags) -> Result<(), Failure> {
