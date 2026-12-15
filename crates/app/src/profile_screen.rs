@@ -415,8 +415,14 @@ fn list(commands: &mut Commands, title: &str, lines: &[String]) -> Entity {
 fn button_row(commands: &mut Commands, buttons: &[Button], width: f32) -> Entity {
     let row = commands
         .spawn((
+            // Wraps in a window too narrow for one line, so every button
+            // stays in reach.
             Node {
+                max_width: percent(100),
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::Center,
                 column_gap: px(8),
+                row_gap: px(8),
                 ..default()
             },
             Pickable::IGNORE,

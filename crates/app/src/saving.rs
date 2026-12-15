@@ -53,15 +53,17 @@ impl Store {
         }
     }
 
-    /// The saved text: `None` when nothing is saved.
+    /// The saved text: `None` when nothing is saved. A file that isn't
+    /// text gives its bytes with the bad ones replaced, so it reads as a
+    /// damaged profile, not as a store that can't be read.
     ///
     /// # Errors
     ///
     /// Why it couldn't be read.
     pub fn read(&self) -> Result<Option<String>, String> {
         match self {
-            Self::File(path) => match std::fs::read_to_string(path) {
-                Ok(text) => Ok(Some(text)),
+            Self::File(path) => match std::fs::read(path) {
+                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(format!("{}: {error}", path.display())),
             },
@@ -88,7 +90,8 @@ impl Store {
     }
 
     /// Keeps `text`, a saved profile that couldn't be read, beside the
-    /// profile, replacing any kept before, and says where.
+    /// profile, replacing any kept before, and says where. On desktop the
+    /// file itself is kept, byte for byte.
     ///
     /// # Errors
     ///
@@ -97,7 +100,9 @@ impl Store {
         match self {
             Self::File(path) => {
                 let kept = damaged_path(path);
-                write_whole(&kept, text)?;
+                let bytes =
+                    std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+                write_whole(&kept, &bytes)?;
                 Ok(kept.display().to_string())
             }
             Self::Browser => {
@@ -139,7 +144,7 @@ fn damaged_path(path: &Path) -> PathBuf {
 
 /// Writes `text` to a temporary file beside `path`, creating the folder,
 /// then renames it onto `path`.
-fn write_whole(path: &Path, text: &str) -> Result<(), String> {
+fn write_whole(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
     let fail = |error: std::io::Error| format!("{}: {error}", path.display());
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(fail)?;
@@ -455,6 +460,26 @@ mod tests {
         // A fresh profile is saved in its place, and keeps being saved.
         let fresh = std::fs::read_to_string(&path).unwrap();
         assert_eq!(Profile::from_text(&fresh).unwrap(), Profile::new());
+        saved.record(&lost_on(1));
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(Profile::from_text(&after).unwrap().runs, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_that_isnt_text() {
+        let dir = scratch("bytes");
+        let path = dir.join(FILE_NAME);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = b"mineswept-profile 2\n\xff\xfe\n";
+        std::fs::write(&path, bytes).unwrap();
+        let mut saved = Saved::load(Store::File(path.clone()));
+        assert!(saved.note.clone().unwrap().contains("profile-damaged.txt"));
+        assert_eq!(
+            std::fs::read(dir.join("profile-damaged.txt")).unwrap(),
+            bytes
+        );
+        // Saving stays on.
         saved.record(&lost_on(1));
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(Profile::from_text(&after).unwrap().runs, 1);

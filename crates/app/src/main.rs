@@ -161,9 +161,15 @@ fn main() -> AppExit {
         (
             leave_run,
             start_new_game,
-            apply_actions.run_if(in_state(AppState::Playing)),
-            apply_room_choice.run_if(in_state(AppState::Map)),
-            apply_panel_choices.run_if(in_state(AppState::Map)),
+            apply_actions
+                .run_if(in_state(AppState::Playing))
+                .run_if(staying),
+            apply_room_choice
+                .run_if(in_state(AppState::Map))
+                .run_if(staying),
+            apply_panel_choices
+                .run_if(in_state(AppState::Map))
+                .run_if(staying),
             record_finished,
         )
             .chain()
@@ -225,6 +231,16 @@ fn leave_run(
     outcome.0 = None;
     next_state.set(AppState::Profile);
     info!("left the run for the profile screen");
+}
+
+/// Whether no leave for the profile screen is pending. Once the player
+/// leaves, the run's moves and choices made in the same frame are dropped:
+/// played, they would queue events that bring the abandoned run back.
+fn staying(next_state: Res<NextState<AppState>>) -> bool {
+    !matches!(
+        *next_state,
+        NextState::Pending(AppState::Profile) | NextState::PendingIfDifferent(AppState::Profile)
+    )
 }
 
 /// Replaces the run (or board) and resets everything derived from it.
@@ -365,7 +381,9 @@ mod tests {
                 (
                     leave_run,
                     start_new_game,
-                    apply_actions.run_if(in_state(AppState::Playing)),
+                    apply_actions
+                        .run_if(in_state(AppState::Playing))
+                        .run_if(staying),
                     record_finished,
                 )
                     .chain()
@@ -474,6 +492,20 @@ mod tests {
         send(&mut app, LeaveRun);
         assert_eq!(state(&app), AppState::Profile);
         assert_eq!((profile(&app).runs, profile(&app).wins), (1, 0));
+    }
+
+    #[test]
+    fn moves_with_leaving_are_dropped() {
+        let mut app = app(settings(), Profile::new());
+        pick(&mut app, Pick::Start);
+        app.world_mut().write_message(LeaveRun);
+        app.world_mut()
+            .write_message(PlayerAction(Action::Reveal(Pos::new(4, 4))));
+        app.update();
+        app.update();
+        assert_eq!(state(&app), AppState::Profile);
+        assert!(app.world().resource::<anim::EventQueue>().is_idle());
+        assert_eq!(profile(&app).runs, 0, "the move after leaving isn't played");
     }
 
     #[test]
