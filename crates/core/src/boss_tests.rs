@@ -452,3 +452,32 @@ fn replay_a_boss_game() {
     assert_eq!(first_board, second_board);
     assert_eq!(first_board.status(), BoardStatus::Won);
 }
+
+/// The owner's boss query: before the first reveal, off the board, on an
+/// ordinary board, and on the boss tile.
+#[test]
+fn boss_at() {
+    let config = BoardConfig::new(16, 16, 40);
+    let fresh = Board::with_boss(config, 42, MineHits::Survive).unwrap();
+    assert_eq!(fresh.boss_at(p(8, 8)), None);
+
+    let board = roomy(42);
+    assert_eq!(board.boss_at(p(16, 0)), None);
+    let boss = board.boss_pos().unwrap();
+    assert_eq!(board.boss_at(boss), Some(true));
+    let others = board
+        .view()
+        .tiles()
+        .filter(|&(pos, _)| pos != boss)
+        .all(|(pos, _)| board.boss_at(pos) == Some(false));
+    assert!(others);
+
+    let mut ordinary = Board::new(config, 42).unwrap();
+    ordinary.apply(Action::Reveal(p(8, 8))).unwrap();
+    assert!(
+        ordinary
+            .view()
+            .tiles()
+            .all(|(pos, _)| ordinary.boss_at(pos) == Some(false))
+    );
+}

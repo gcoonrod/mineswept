@@ -295,6 +295,28 @@ impl Board {
         Some(self.tiles[index].mine)
     }
 
+    /// Whether `pos` holds the boss mine, for the code that owns the board,
+    /// as [`Board::mine_at`]: `Some(false)` everywhere on an ordinary board,
+    /// and `None` before the first reveal places the mines, and for
+    /// positions off the board.
+    ///
+    /// ```
+    /// use mineswept_core::{Action, Board, BoardConfig, MineHits, Pos};
+    ///
+    /// let config = BoardConfig::new(9, 9, 10);
+    /// let mut boss = Board::with_boss(config, 42, MineHits::Survive).unwrap();
+    /// assert_eq!(boss.boss_at(Pos::new(4, 4)), None);
+    /// boss.apply(Action::Reveal(Pos::new(4, 4))).unwrap();
+    /// let bosses = boss.view().tiles().filter(|&(p, _)| boss.boss_at(p) == Some(true)).count();
+    /// assert_eq!(bosses, 1);
+    /// ```
+    #[must_use]
+    pub fn boss_at(&self, pos: Pos) -> Option<bool> {
+        self.mine_at(pos)?;
+        let index = self.index(pos).ok()?;
+        Some(self.boss_tile() == Some(index))
+    }
+
     /// What the player may see. Hidden mines stay hidden until the game ends.
     ///
     /// ```

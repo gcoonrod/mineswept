@@ -79,8 +79,16 @@ elites are red-violet, shops teal, rests violet, treasures amber, events
 brick red, puzzles olive green, and the current room has a gold frame. Each room you
 enter also scouts one room beside it: that room stays fogged but shows its
 danger number in grey, so you can tell which rooms ahead are risky. Click one of
-the highlighted rooms above yours to enter it. Clear a room on floor 6 to
-win; at 0 health, the run is lost.
+the highlighted rooms above yours to enter it. At 0 health, the run is lost.
+
+Above floor 6 sits the boss room, crimson and marked `B` from the start,
+reached from any room on floor 6. Its 16x16 board hides 40 mines, one of
+them the boss: it counts 2 in the numbers, so they go up to 9. Ordinary
+mines there cost health as anywhere, but revealing the boss loses the run
+outright, whatever health is left. Once every safe tile is open, the HUD
+asks for the boss: click (either button) the covered tile you think hides
+it. The right tile wins the run; any other loses it. Hints are refused while
+the board waits for the mark.
 
 Floors 2 to 5 each have a shop, marked `$` on the map once it is within two
 floors above, and two columns either side of, a room you've entered. A shop
@@ -134,7 +142,7 @@ tiles first, but chords and hints are refused. Answer before moving on: then,
 as after any board, the map comes back.
 
 Relics are lasting effects, each owned at most once and listed in the HUD.
-Clearing an elite room (except on floor 6) offers three you don't own:
+Clearing an elite room offers three you don't own:
 click one in the "Pick a relic" panel beside the map to take it, or enter
 the next room to take none. Half of all shops, on any floor, stock a relic.
 
@@ -215,13 +223,13 @@ Script steps are separated by spaces and each runs once animation is idle
 | `menu` | Leave the run for the profile screen, as R does, even when an override skips it |
 | `loadout:NAME` `level:N` | Click that loadout (any case) or ladder level on the profile screen, through normal pointer handling. A locked one is refused and the refusal logged |
 | `start` | Click Start on the profile screen |
-| `solve` | Play the solver's moves until the current board is won or the game is over; nothing in a room without a board; in a puzzle, one proven safe reveal, its answer |
+| `solve` | Play the solver's moves until the current board is won or the game is over, marking the boss on a boss board; nothing in a room without a board; in a puzzle, one proven safe reveal, its answer |
 | `enter:C` | Enter the room in column C (0 to 4) on the next floor directly |
 | `pick:C` | Click that room on the map screen, through normal pointer handling |
 | `buy:hint` `buy:heal` `buy:relic` | Click that item in the open shop's panel, through normal pointer handling. With no such row, the refusal is logged |
 | `take:NAME` | Click the relic NAME (any case, e.g. `take:heart`) in the open offer panel. With no such row, the refusal is logged |
 | `choose:N` | Click option N (from 1) in the open encounter panel. With no such row, the refusal is logged |
-| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag, then in a puzzle its goal and reward or its outcome (`puzzle:`). On the map screen, log the map, top floor first: `##` fogged, `??` reachable, `o3` / `e1` / `S3` / `r1` / `t0` / `v2` / `p1` an entered ordinary / elite / shop / rest / treasure / event / puzzle room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room, the open shop's stock and relic, the open relic offer (`offer:`), the open encounter (`encounter:`) with one line per option, its cost and gain and whether it can be chosen, and the relics owned (`relics:`). On the profile screen, log the loadouts and levels (`*` chosen, `(locked)`), what the chosen level adds, the records, the milestones (`[x]` earned) and any note about saving |
+| `dump` | Log the tiles as drawn: `#` hidden, `F` flag, `.` empty, digits, `*` mine, `X` wrong flag, then in a puzzle its goal and reward or its outcome (`puzzle:`). On the map screen, log the map, top floor first, after the boss room's line (`BB`, or `B?` once reachable): `##` fogged, `??` reachable, `o3` / `e1` / `S3` / `r1` / `t0` / `v2` / `p1` an entered ordinary / elite / shop / rest / treasure / event / puzzle room and its danger number, `s2` a scouted room's number, `$$` a known shop (`$?` reachable, `$2` scouted), then the current room, the open shop's stock and relic, the open relic offer (`offer:`), the open encounter (`encounter:`) with one line per option, its cost and gain and whether it can be chosen, and the relics owned (`relics:`). On the profile screen, log the loadouts and levels (`*` chosen, `(locked)`), what the chosen level adds, the records, the milestones (`[x]` earned) and any note about saving |
 | `hud` | Log the HUD and banner text |
 | `state` | Log `Profile` (the profile screen), `Playing` (a board), `Map` or `GameOver` |
 | `shot:PATH` | Save a screenshot to PATH and wait until it is written |
@@ -447,15 +455,16 @@ same map and boards in the game:
 
 ```
 agent solver, path cautious, 2000 runs, base seed 0
-won          1023  51.1%  (95% CI 49.0% to 53.3%)
-lost          977
+won           989  49.5%  (95% CI 47.3% to 51.6%)
+lost         1011
 abandoned       0
-ended on floor         1     2     3     4     5     6
-runs                   0     8    64   188   251   466
-health left after a win   2.17
-mines hit per run         2.77
+ended on floor         1     2     3     4     5     6     7
+runs                   0     8    64   188   251   466    34
+boss reached 1023: beaten 989, lost on the boss 2, wrong marks 0, lost to health 32
+health left after a win   2.13
+mines hit per run         2.83
 elites entered per run    0.39
-guesses per run          13.91
+guesses per run          14.19
 hints used per run        0.00
 gold earned per run        77.9
 gold spent per run         29.6
@@ -463,7 +472,7 @@ charges bought per run    0.00
 healing bought per run    0.55
 relics gained per run     0.86
 relics bought per run     0.62
-floors cleared per run    5.09
+floors cleared per run    5.58
 shop visits per run       1.49
 visits with a purchase   66.5%
 visits left wanting      10.3%
@@ -482,20 +491,20 @@ the `solver`, under 1 s for `rules`):
 
 | Agent, path | Won | Ended on floors 1 to 4 | Floors cleared per run | Elites entered per run | Encounters per run | Events per run | Puzzles per run | Healing bought per run | Relics gained per run |
 |---|---|---|---|---|---|---|---|---|---|
-| `solver`, `cautious` | 51.1% (49.0% to 53.3%) | 13.0% | 5.09 | 0.39 | 0.80 | 0.31 | 0.16 | 0.55 | 0.86 |
-| `solver`, `cautious`, `--hints` | 43.0% (40.8% to 45.1%) | 14.8% | 4.93 | 0.39 | 0.79 | 0.31 | 0.16 | 0.23 | 0.28 |
-| `solver`, `random` | 24.4% (22.6% to 26.4%) | 35.5% | 4.15 | 1.16 | 0.70 | 0.27 | 0.15 | 0.28 | 0.93 |
-| `fallible`, `cautious` | 1.0% (0.6% to 1.5%) | 71.3% | 2.75 | 0.20 | 0.55 | 0.22 | 0.12 | 0.20 | 0.38 |
-| `fallible`, `cautious`, `--hints` | 8.5% (7.4% to 9.8%) | 43.3% | 3.69 | 0.29 | 0.68 | 0.27 | 0.14 | 0.10 | 0.16 |
-| `fallible`, `random`, `--hints` | 2.3% (1.7% to 3.1%) | 70.8% | 2.77 | 0.81 | 0.53 | 0.21 | 0.11 | 0.06 | 0.23 |
+| `solver`, `cautious` | 49.5% (47.3% to 51.6%) | 13.0% | 5.58 | 0.39 | 0.80 | 0.31 | 0.16 | 0.55 | 0.86 |
+| `solver`, `cautious`, `--hints` | 40.9% (38.8% to 43.1%) | 14.8% | 5.34 | 0.39 | 0.79 | 0.31 | 0.16 | 0.23 | 0.28 |
+| `solver`, `random` | 23.4% (21.5% to 25.3%) | 35.5% | 4.38 | 1.16 | 0.70 | 0.27 | 0.15 | 0.28 | 0.93 |
+| `fallible`, `cautious` | 0.9% (0.6% to 1.4%) | 71.3% | 2.76 | 0.20 | 0.55 | 0.22 | 0.12 | 0.20 | 0.38 |
+| `fallible`, `cautious`, `--hints` | 7.4% (6.4% to 8.7%) | 43.3% | 3.76 | 0.29 | 0.68 | 0.27 | 0.14 | 0.10 | 0.16 |
+| `fallible`, `random`, `--hints` | 2.0% (1.5% to 2.7%) | 70.8% | 2.79 | 0.81 | 0.53 | 0.21 | 0.11 | 0.06 | 0.23 |
 | `rules`, `random` | 0.0% (0.0% to 0.2%) | 87.7% | 2.18 | 0.64 | 0.43 | 0.17 | 0.08 | 0.17 | 0.18 |
-| `rules`, `cautious` | 0.1% (0.1% to 0.4%) | 76.5% | 2.68 | 0.19 | 0.54 | 0.21 | 0.11 | 0.43 | 0.24 |
-| `rules`, `cautious`, `--hints` | 0.1% (0.0% to 0.3%) | 71.5% | 2.86 | 0.21 | 0.58 | 0.23 | 0.12 | 0.10 | 0.10 |
+| `rules`, `cautious` | 0.0% (0.0% to 0.2%) | 76.5% | 2.68 | 0.19 | 0.54 | 0.21 | 0.11 | 0.43 | 0.24 |
+| `rules`, `cautious`, `--hints` | 0.0% (0.0% to 0.2%) | 71.5% | 2.86 | 0.21 | 0.58 | 0.23 | 0.12 | 0.10 | 0.10 |
 
 A hint's guess is the tile least likely to hold a mine, which is the one the
 `solver` picks anyway, so hints never help it. With `--hints` it spends its
 gold on charges it doesn't need instead of healing and relics: it wins less.
-The `fallible` agent guesses blind, so hints help it most: from 2.75 to 3.69
+The `fallible` agent guesses blind, so hints help it most: from 2.76 to 3.76
 floors cleared per run.
 
 Encounter rooms replace boards: a run enters 0.4 to 0.8 of them, and so
@@ -507,9 +516,16 @@ player pays health for an event's offer whenever it is at full health.
 Puzzles moved it to 51.1%: the `solver` solves every one, so for it a puzzle
 is a free reward, but only about one run in six meets one.
 
+The [boss room](#runs) moved it to 49.5%. Of the 1,023 runs that reach it,
+989 (96.7%) beat the boss: 32 run out of health on its board, 2 reveal the
+boss, and none marks the wrong tile: the `solver` marks the likeliest tile,
+and once every safe tile is open the numbers almost always pin the boss
+down. The report's `boss reached` line
+counts those endings, and floor 7 in `ended on floor` is the boss room.
+
 The `random` agent loses every run on floor 1. Reading the map pays:
 [scouted](#runs) danger numbers and known shops let cautious paths enter
-about a third as many elites as random ones, which is worth 27 points of
+about a third as many elites as random ones, which is worth 26 points of
 wins to the `solver`. Elites earn no more gold than other rooms and have
 half again as many mines, so their relic offers don't make them worth
 seeking out.
@@ -536,7 +552,8 @@ floors 4 and 5, too few floors were left for them to pay off.
 
 `cargo test --release -p mineswept-sim -- --ignored` checks the tuning
 target (`difficulty`): the `solver` with cautious paths wins 45% to 55% of
-these runs, and the `rules` agent with random paths ends more than half of
+these runs and beats the boss in at least 80% of the runs that reach it,
+never marking the wrong tile, and the `rules` agent with random paths ends more than half of
 them on floors 1 to 4. It also checks that cautious paths enter at most three
 quarters as many elites as random ones (`scouting_pays`), and the economy
 targets above, with the `solver`'s cautious paths winning at least 20 points
@@ -582,6 +599,7 @@ room per floor, played as one game. The game plays runs (see
 [Playing](#playing)).
 
 ```
+boss          B            B  the boss room, above the middle of floor 6
 floor 6   ? ? ? ? ?
 floor 5   ? ? ? ? ?        ?  fogged room
 floor 4   ? $ ? ? ?        1  entered room: its danger number
@@ -605,11 +623,18 @@ safe in any case: shops are never elites.)
 | 4 | 16x16 | 51 | 76 |
 | 5 | 16x16 | 57 | 85 |
 | 6 | 30x16 | 108 | 162 |
+| 7 (boss) | 16x16 | 40, one the boss | (no elites) |
 
 - **Map:** a grid 5 rooms wide, with one row per floor. The run starts in the
   middle room of floor 1. Once a room's board is won, the player moves on to
   a room touching it on the next floor: diagonally left, straight ahead or
-  diagonally right. Clearing a room on floor 6 wins the run.
+  diagonally right. Every room on floor 6 leads to the boss room, floor 7,
+  above the middle column, alone on its floor: it has no danger number, is
+  never an elite and earns no gold. Its board is a boss board
+  (`Board::with_boss`, see [Boss boards](#boss-boards)), the same at every
+  ladder level. Marking the boss wins the run; revealing it, or marking
+  another tile, loses it with health left, and that reveal costs no health
+  nor uses Charm. Detector never flags the boss.
 - **Encounters:** floors 2 to 5 each have one encounter room, in a column
   with neither an elite nor the shop, chosen uniformly among those: a rest, a
   treasure, an event or a puzzle, with weights 1, 1, 2 and 1. Except for a
@@ -671,7 +696,7 @@ safe in any case: shops are never elites.)
   the shop. Each shop stocks a relic with chance 50%
   (`relics::SHOP_RELIC_CHANCE`), drawn among those the run doesn't own, at
   30 gold.
-- **Relics:** winning an elite's board, except on floor 6, offers up to 3
+- **Relics:** winning an elite's board offers up to 3
   relics the run doesn't own (`RunEvent::RelicsOffered`), after its gold;
   `RunAction::TakeRelic` takes one, and entering the next room drops the
   offer. Each relic acts at fixed points, all listed in
@@ -707,9 +732,9 @@ safe in any case: shops are never elites.)
 
   | Loadout | Starts with | `solver` wins |
   |---|---|---|
-  | Standard | 2 hint charges | 51.1% (49.0% to 53.3%) |
-  | Scout | Compass, no hint charges | 52.5% (50.3% to 54.7%) |
-  | Hoarder | 60 gold, no hint charges | 52.2% (50.0% to 54.4%) |
+  | Standard | 2 hint charges | 49.5% (47.3% to 51.6%) |
+  | Scout | Compass, no hint charges | 50.6% (48.5% to 52.8%) |
+  | Hoarder | 60 gold, no hint charges | 50.4% (48.3% to 52.6%) |
 
   Every loadout starts with 3 health. Loadouts are meant as sidegrades: with
   the `solver` and cautious paths over 2,000 runs, each wins within 5 points
@@ -734,12 +759,12 @@ keeps those of the levels below:
 
 | Level | Adds | `solver` wins |
 |---|---|---|
-| 0 | nothing | 51.1% (49.0% to 53.3%) |
-| 1 | shop prices +25%, rounded up: hint 19, healing 25, relic 38 | 50.5% (48.3% to 52.7%) |
-| 2 | 2 or 3 elites on every floor after the first, instead of 1 or 2 | 34.4% (32.4% to 36.6%) |
-| 3 | 10% more mines on floors 4 to 6 (57, 63, 119); their elite boards follow | 20.9% (19.2% to 22.7%) |
-| 4 | no starting hint charges | 20.9% (19.2% to 22.7%) |
-| 5 | maximum health 2 (3 with Heart) | 8.3% (7.2% to 9.6%) |
+| 0 | nothing | 49.5% (47.3% to 51.6%) |
+| 1 | shop prices +25%, rounded up: hint 19, healing 25, relic 38 | 48.3% (46.1% to 50.5%) |
+| 2 | 2 or 3 elites on every floor after the first, instead of 1 or 2 | 33.5% (31.4% to 35.5%) |
+| 3 | 10% more mines on floors 4 to 6 (57, 63, 119); their elite boards follow | 20.0% (18.3% to 21.8%) |
+| 4 | no starting hint charges | 20.0% (18.3% to 21.8%) |
+| 5 | maximum health 2 (3 with Heart) | 7.8% (6.8% to 9.1%) |
 
 The rates are the `solver` with cautious paths over 2,000 runs from seed 0
 (the ignored release test `ladder`). The order climbs gently, with the
@@ -825,8 +850,8 @@ milestone unlocks content (`mineswept_meta::Milestone`):
 unlocked pools with that loadout, or an error if the loadout is locked. With
 every milestone, the Standard setup is the default setup. Unlocking adds
 variety, not power: with the `solver` and cautious paths over 2,000 runs,
-the fresh pools win 54.7% against 51.1% with every relic and event, and the
-`fallible` agent with hints wins 8.0% against 8.5%. See [Progress](#progress)
+the fresh pools win 53.2% against 49.5% with every relic and event, and the
+`fallible` agent with hints wins 7.0% against 7.4%. See [Progress](#progress)
 for how soon each milestone comes.
 
 A profile is saved as versioned text, one record per line:

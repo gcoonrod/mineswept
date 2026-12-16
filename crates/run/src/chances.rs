@@ -234,7 +234,7 @@ fn chances(
 /// scouted, the shops in sight and the rooms in sight that are not shops,
 /// which rooms entered are encounters, and how maps are generated at the
 /// run's ladder level ([`MapView::level`]). Empty on
-/// the last floor.
+/// the grid's last floor and in the boss room.
 ///
 /// ```
 /// use mineswept_run::{Run, elite_chances};
@@ -267,7 +267,8 @@ pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
                     elite: None,
                     danger,
                 }),
-                MapTile::Fogged { .. } => {}
+                // Grid positions only: the boss room is never one.
+                MapTile::Fogged { .. } | MapTile::Boss => {}
             }
         }
     }
@@ -291,7 +292,8 @@ pub fn elite_chances(map: MapView<'_>) -> Vec<f64> {
     let encounters = entered_kinds.map(|kind| match kind? {
         RoomKind::Ordinary => Some(false),
         RoomKind::Encounter(_) => Some(true),
-        RoomKind::Elite | RoomKind::Shop => None,
+        // The grid holds no boss room.
+        RoomKind::Elite | RoomKind::Shop | RoomKind::Boss => None,
     });
     let extra = crate::ladder::extra_elites(map.level());
     chances(&seen, &shops, encounters, map.current().floor, extra)

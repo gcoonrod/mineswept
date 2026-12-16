@@ -5,9 +5,9 @@ use mineswept_run::{RoomKind, RunEvent, RunSetup};
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ending {
-    /// A room on the last floor was cleared.
+    /// The boss was beaten.
     Won,
-    /// Health ran out.
+    /// Health ran out, or the boss was revealed or marked wrongly.
     Lost,
     /// Neither: the run was left before it ended.
     Abandoned,
@@ -162,10 +162,20 @@ mod tests {
             events.push(entered(floor, RoomKind::Ordinary));
             events.push(cleared(floor));
         }
+        // The boss room, on floor 7.
+        events.push(RunEvent::RoomEntered {
+            room: mineswept_run::BOSS_ROOM,
+            kind: RoomKind::Boss,
+            danger: 0,
+            board: None,
+        });
+        events.push(RunEvent::RoomCleared {
+            room: mineswept_run::BOSS_ROOM,
+        });
         events.push(RunEvent::RunWon);
         let summary = RunSummary::from_events(0, &events);
         assert_eq!(summary.ending, Ending::Won);
-        assert_eq!(summary.floor, 6);
+        assert_eq!(summary.floor, 7);
     }
 
     #[test]

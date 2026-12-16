@@ -9,10 +9,16 @@
 //! A room's kind and danger number, the count of elites around it, stay
 //! fogged until the player enters it.
 //!
-//! The player starts with [`STARTING_HEALTH`]; every mine revealed costs
-//! one, and the board goes on (its mines are detonated, see
-//! [`MineHits::Survive`]). The run is lost when health reaches 0, and won by
-//! clearing a room on the last floor.
+//! After the map's last floor comes the boss floor: a single room,
+//! [`BOSS_ROOM`], reachable from every room below it. It holds a boss board
+//! ([`BOSS_BOARD`]): one mine is the boss, counting 2 in the numbers, and a
+//! cleared board waits for the boss mark.
+//!
+//! The player starts with [`STARTING_HEALTH`]; every ordinary mine revealed
+//! costs one, and the board goes on (its mines are detonated, see
+//! [`MineHits::Survive`]). The run is lost when health reaches 0, when the
+//! boss mine is revealed, or when the mark is wrong, and won by marking the
+//! boss.
 //!
 //! Clearing a room earns gold ([`ROOM_GOLD`], or [`ELITE_GOLD`] for an
 //! elite). The run starts with [`STARTING_HINTS`] hint charges, spent by
@@ -97,7 +103,10 @@ mod tests;
 pub use chances::elite_chances;
 pub use encounters::{Cost, Encounter, EncounterOption, Event, Gain};
 pub use ladder::{MAX_LEVEL, floor_config};
-pub use map::{FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RoomKind, elite_config, has_shop, room_config};
+pub use map::{
+    BOSS_FLOOR, BOSS_ROOM, FLOOR_COUNT, MAP_WIDTH, Map, MapPos, RUN_FLOORS, RoomKind, elite_config,
+    has_shop, room_config,
+};
 use puzzles::Puzzle;
 pub use puzzles::{PuzzleAnswer, PuzzleView};
 pub use relics::{BASE_MAX_HEALTH, OFFER_SIZE, RELIC_PRICE, Relic};
@@ -147,6 +156,11 @@ pub const FLOORS: [BoardConfig; 6] = [
     BoardConfig::new(16, 16, 57),
     BoardConfig::new(30, 16, 108),
 ];
+
+/// The boss room's board ([`map::BOSS_ROOM`]), the same at every ladder
+/// level: a boss board, whose boss mine counts 2 in the numbers. Tuned with
+/// `mineswept-sim runs`, with the floor table.
+pub const BOSS_BOARD: BoardConfig = BoardConfig::new(16, 16, 40);
 
 /// Mixed into the run's seed to derive room seeds.
 const ROOM_SALT: u64 = 0x5255_4E5F_524F_4F4D;
@@ -607,7 +621,7 @@ impl Run {
                     return Err(RunRejection::NoHintsInPuzzles);
                 }
                 let board = self.board.as_ref().ok_or(RunRejection::NoBoard)?;
-                if board.status() == BoardStatus::Won {
+                if matches!(board.status(), BoardStatus::Won | BoardStatus::AwaitingMark) {
                     return Err(RunRejection::NothingToHint);
                 }
                 if self.hint_charges == 0 {
@@ -743,10 +757,6 @@ impl Run {
             events.extend(self.gain(view.reward, view.relic));
         }
         events.push(RunEvent::RoomCleared { room });
-        if room.floor + 1 == FLOOR_COUNT {
-            self.status = RunStatus::Won;
-            events.push(RunEvent::RunWon);
-        }
         Ok(events)
     }
 
@@ -791,10 +801,7 @@ impl Run {
             });
         } else if let RoomKind::Encounter(encounter) = kind {
             events.push(RunEvent::RoomCleared { room });
-            if room.floor + 1 == FLOOR_COUNT {
-                self.status = RunStatus::Won;
-                events.push(RunEvent::RunWon);
-            } else {
+            {
                 let relic = match encounter {
                     Encounter::Event(event) if event.offers_relic() => {
                         relics::event_relic(self.seed, room, self.setup.relics, &self.relics)
@@ -849,13 +856,24 @@ impl Run {
         if first && self.health > 0 {
             self.set_up_board(&mut events);
         }
-        if self.health == 0 {
+        let lost = self
+            .board
+            .as_ref()
+            .is_some_and(|board| board.status() == BoardStatus::Lost);
+        if lost || self.health == 0 {
+            // Only a boss board is ever lost: on the boss, or by a wrong mark.
             self.status = RunStatus::Lost;
             events.push(RunEvent::RunLost);
         } else if self.cleared() {
             let room = self.position();
             events.push(RunEvent::RoomCleared { room });
             let kind = self.map.kind(room);
+            if kind == RoomKind::Boss {
+                // Beating the boss wins the run: no gold, shop or offer.
+                self.status = RunStatus::Won;
+                events.push(RunEvent::RunWon);
+                return Ok(events);
+            }
             let amount = if kind == RoomKind::Elite {
                 ELITE_GOLD
             } else {
@@ -866,23 +884,18 @@ impl Run {
                 amount,
                 total: self.gold,
             });
-            let last = room.floor + 1 == FLOOR_COUNT;
             if kind == RoomKind::Shop {
                 let relic = relics::shop_relic(self.seed, room, self.setup.relics, &self.relics);
                 let stock = Stock::with_relic(relic);
                 self.shop = Some(stock);
                 events.push(RunEvent::ShopOpened { stock });
             }
-            if kind == RoomKind::Elite && !last {
+            if kind == RoomKind::Elite {
                 let offered = relics::offer(self.seed, room, self.setup.relics, &self.relics);
                 if !offered.is_empty() {
                     self.offer = Some(offered.clone());
                     events.push(RunEvent::RelicsOffered { relics: offered });
                 }
-            }
-            if last {
-                self.status = RunStatus::Won;
-                events.push(RunEvent::RunWon);
             }
         }
         Ok(events)
@@ -900,12 +913,21 @@ impl Run {
     }
 
     /// Wraps a board's events, charging health for each mine hit unless
-    /// Charm absorbs it.
+    /// Charm absorbs it. The boss mine is not charged: its hit loses the
+    /// board, and with it the run.
     fn push_board_events(&mut self, board_events: Vec<GameEvent>, events: &mut Vec<RunEvent>) {
         for event in board_events {
-            let hit = matches!(event, GameEvent::MineHit { .. });
+            // A chord can hit ordinary mines before the boss: only the
+            // boss's own hit goes uncharged.
+            let charged = match event {
+                GameEvent::MineHit { pos } => self
+                    .board
+                    .as_ref()
+                    .is_none_or(|board| board.boss_at(pos) != Some(true)),
+                _ => false,
+            };
             events.push(RunEvent::Board(event));
-            if !hit || self.health == 0 {
+            if !charged || self.health == 0 {
                 continue;
             }
             if self.charm_ready && self.relics.contains(&Relic::Charm) {
@@ -1020,10 +1042,13 @@ impl Run {
 /// survives mine hits, because mines cost health instead.
 fn room_board(seed: u64, room: MapPos, kind: RoomKind, level: u8) -> Option<Board> {
     let config = room_config(room.floor, kind, level)?;
-    Some(
-        Board::with_mine_hits(config, room_seed(seed, room), MineHits::Survive)
-            .expect("the floor table and elite configs hold valid boards"),
-    )
+    let seed = room_seed(seed, room);
+    let board = if kind == RoomKind::Boss {
+        Board::with_boss(config, seed, MineHits::Survive)
+    } else {
+        Board::with_mine_hits(config, seed, MineHits::Survive)
+    };
+    Some(board.expect("the floor table, elite configs and boss board are valid boards"))
 }
 
 /// A read-only view of a run, exposing only what the player may see.
@@ -1082,10 +1107,10 @@ impl<'a> RunView<'a> {
         self.run.position().floor
     }
 
-    /// How many floors the run has.
+    /// How many floors the run has: the map's and the boss floor.
     #[must_use]
     pub const fn floor_count(&self) -> usize {
-        FLOOR_COUNT
+        RUN_FLOORS
     }
 
     /// The current room's map position.
@@ -1191,6 +1216,9 @@ pub enum MapTile {
         /// Whether it is a known shop ([`MapView::known_shop`]).
         shop: bool,
     },
+    /// The boss room ([`BOSS_ROOM`]): always shown as the boss, with no
+    /// danger number.
+    Boss,
     /// Entered at some point in the run, the current room included.
     Entered {
         /// Ordinary or elite.
@@ -1222,7 +1250,8 @@ impl MapView<'_> {
         MAP_WIDTH
     }
 
-    /// Floors on the map.
+    /// Floors of the map's grid; the boss room ([`BOSS_ROOM`]) comes after
+    /// them.
     #[must_use]
     pub const fn floors(&self) -> usize {
         FLOOR_COUNT
@@ -1234,12 +1263,15 @@ impl MapView<'_> {
         self.run.position()
     }
 
-    /// What the player can see of `pos`: entered, scouted by an entered
-    /// room, or fogged, with known shops marked. Positions off the map read
-    /// as fogged.
+    /// What the player can see of `pos`: the boss room, entered, scouted
+    /// by an entered room, or fogged, with known shops marked. Positions off
+    /// the map read as fogged.
     #[must_use]
     pub fn tile(&self, pos: MapPos) -> MapTile {
         let map = &self.run.map;
+        if pos.is_boss_room() {
+            return MapTile::Boss;
+        }
         let shop = self.known_shop(pos);
         if self.run.path.contains(&pos) {
             MapTile::Entered {
@@ -1260,10 +1292,15 @@ impl MapView<'_> {
     /// side, or, with Spyglass, on either side.
     fn scouted(self, pos: MapPos) -> bool {
         let both = relics::scouts_both_sides(&self.run.relics);
-        self.run.path.iter().any(|&room| {
-            self.run.map.scouted(room) == pos
-                || (both && room.floor == pos.floor && room.column.abs_diff(pos.column) == 1)
-        })
+        // The boss room, off the grid, scouts nothing.
+        self.run
+            .path
+            .iter()
+            .filter(|room| room.on_map())
+            .any(|&room| {
+                self.run.map.scouted(room) == pos
+                    || (both && room.floor == pos.floor && room.column.abs_diff(pos.column) == 1)
+            })
     }
 
     /// Whether the player sees whether `pos` is a shop: it is on a floor

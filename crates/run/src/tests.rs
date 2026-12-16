@@ -72,8 +72,11 @@ fn next_actions(run: &Run) -> Vec<RunAction> {
     if safe.is_empty() {
         // The solver counts flags as covered, so it may pick a flagged tile
         // (Detector's): unflag it first.
-        let next = analysis.recommend().unwrap().pos;
-        if run.view().board().unwrap().tile(next) == Some(TileView::Flagged) {
+        let recommended = analysis.recommend().unwrap();
+        let next = recommended.pos;
+        if recommended.mark {
+            vec![RunAction::Board(Action::MarkBoss(next))]
+        } else if run.view().board().unwrap().tile(next) == Some(TileView::Flagged) {
             vec![RunAction::Board(Action::ToggleFlag(next))]
         } else {
             vec![reveal(next)]
@@ -111,7 +114,8 @@ fn new_run() {
     let run = Run::new(7);
     let view = run.view();
     assert_eq!(view.status(), RunStatus::InProgress);
-    assert_eq!((view.floor(), view.floor_count()), (0, 6));
+    // Seven floors: the map's six and the boss floor.
+    assert_eq!((view.floor(), view.floor_count()), (0, 7));
     assert_eq!(view.position(), MapPos::new(0, 2));
     assert_eq!(view.health(), STARTING_HEALTH);
     assert_eq!(view.board().unwrap().status(), BoardStatus::NotStarted);
@@ -389,34 +393,35 @@ fn unreachable_rooms_are_refused() {
     }
 }
 
-/// Moves `run` to `room` on the last floor, as if the path there was played.
+/// Moves `run` to `room`, as if the path there was played.
 fn jump_to(run: &mut Run, room: MapPos) {
     run.path.push(room);
     run.board = room_board(run.seed, room, run.map.kind(room), run.setup.level);
 }
 
+/// Before the boss floor, clearing the map's last floor won the run; now
+/// the run goes on, and the boss room is the only way on.
 #[test]
-fn last_room_wins_the_run() {
+fn last_room_goes_on_to_the_boss() {
     let mut run = Run::new(33);
     let last = MapPos::new(FLOOR_COUNT - 1, 1);
     jump_to(&mut run, last);
     run.health = u8::MAX;
     let (_, events) = clear_room(&mut run);
     let gold = room_gold(&run, last);
-    assert_eq!(
-        &events[events.len() - 3..],
-        [
+    assert!(
+        events.ends_with(&[
             RunEvent::RoomCleared { room: last },
             RunEvent::GoldEarned {
                 amount: gold,
                 total: gold
             },
-            RunEvent::RunWon
-        ]
+        ]) || run.map.kind(last) == RoomKind::Elite,
+        "{events:?}"
     );
-    assert_eq!(run.view().status(), RunStatus::Won);
-    assert_eq!(run.view().map().reachable().count(), 0);
-    assert_eq!(run.apply(RunAction::Enter(1)), Err(RunRejection::RunOver));
+    assert!(!events.contains(&RunEvent::RunWon));
+    assert_eq!(run.view().status(), RunStatus::InProgress);
+    assert!(run.view().map().reachable().eq([BOSS_ROOM]));
 }
 
 /// The gold `room` earns when cleared.
@@ -424,7 +429,7 @@ fn room_gold(run: &Run, room: MapPos) -> u32 {
     match run.map.kind(room) {
         RoomKind::Ordinary | RoomKind::Shop => ROOM_GOLD,
         RoomKind::Elite => ELITE_GOLD,
-        RoomKind::Encounter(_) => 0,
+        RoomKind::Encounter(_) | RoomKind::Boss => 0,
     }
 }
 
@@ -546,8 +551,8 @@ fn assert_replays(run: &Run, actions: &[RunAction], events: &[RunEvent]) {
     assert_eq!(&replayed, run, "seed {seed}");
 }
 
-/// Whole runs played by the solver, which reach the deep rooms, replay
-/// exactly. (150 runs: the solver is slow in unoptimised test builds.)
+/// Whole runs played by the solver, which reach the boss room and win
+/// there, replay exactly. (150 runs: the solver is slow in unoptimised test builds.)
 #[test]
 fn solver_runs_replay() {
     let (mut won, mut deepest, mut chosen, mut puzzles) = (0, 0, 0, 0);
@@ -580,7 +585,7 @@ fn solver_runs_replay() {
         deepest = deepest.max(run.view().floor());
     }
     assert!(
-        won > 0 && deepest == FLOOR_COUNT - 1 && chosen > 0 && puzzles > 0,
+        won > 0 && deepest == BOSS_FLOOR && chosen > 0 && puzzles > 0,
         "won {won}, deepest {deepest}, encounter options chosen {chosen}, puzzles {puzzles}"
     );
 }
@@ -803,7 +808,14 @@ mod map {
         assert_eq!(columns(0, 2), [(1, 1), (1, 2), (1, 3)]);
         assert_eq!(columns(2, 0), [(3, 0), (3, 1)]);
         assert_eq!(columns(3, 4), [(4, 3), (4, 4)]);
-        assert_eq!(columns(FLOOR_COUNT - 1, 2), []);
+        // From the grid's last floor, only the boss room, from any column;
+        // nothing from the boss room.
+        for column in 0..MAP_WIDTH {
+            assert_eq!(columns(FLOOR_COUNT - 1, column), [(BOSS_FLOOR, 2)]);
+        }
+        assert_eq!(columns(BOSS_FLOOR, 2), []);
+        assert_eq!(BOSS_ROOM, MapPos::new(6, 2));
+        assert!(!BOSS_ROOM.on_map() && BOSS_ROOM.is_boss_room());
     }
 
     #[test]
@@ -1354,8 +1366,10 @@ mod relic_effects {
         assert_eq!(run.view().offer(), None);
     }
 
+    /// A floor-6 elite used to win the run and offer nothing; the run now
+    /// goes on to the boss, so it offers relics like any other elite.
     #[test]
-    fn a_winning_elite_offers_nothing() {
+    fn a_last_floor_elite_offers_relics() {
         let mut checked = 0;
         for seed in 0..20 {
             let mut run = Run::new(seed);
@@ -1369,9 +1383,9 @@ mod relic_effects {
             run.path.push(room);
             run.board = room_board(run.seed, room, run.map.kind(room), run.setup.level);
             let (_, events) = clear_room(&mut run);
-            assert_eq!(events.last(), Some(&RunEvent::RunWon));
+            assert!(!events.contains(&RunEvent::RunWon));
             assert!(
-                !events
+                events
                     .iter()
                     .any(|e| matches!(e, RunEvent::RelicsOffered { .. }))
             );
@@ -2382,8 +2396,10 @@ mod encounter_rooms {
         }
     }
 
+    /// An encounter on the grid's last floor used to win the run; it now
+    /// opens as anywhere else, and the boss room comes after it.
     #[test]
-    fn an_encounter_on_the_last_floor_wins() {
+    fn an_encounter_on_the_last_floor_goes_on() {
         // Not with the default tables: a tuned map with one there.
         let mut tables = crate::map::EncounterTables::DEFAULT;
         let last = FLOOR_COUNT - 1;
@@ -2405,11 +2421,10 @@ mod encounter_rooms {
                 board: None,
             }
         );
-        assert_eq!(
-            events[1..],
-            [RunEvent::RoomCleared { room }, RunEvent::RunWon]
-        );
-        assert_eq!(run.view().status(), RunStatus::Won);
+        assert_eq!(events[1], RunEvent::RoomCleared { room });
+        assert!(matches!(events[2], RunEvent::EncounterOpened { .. }));
+        assert_eq!(run.view().status(), RunStatus::InProgress);
+        assert!(run.view().map().reachable().eq([BOSS_ROOM]));
     }
 }
 
@@ -3391,5 +3406,378 @@ mod ladder_rules {
             Run::with_setup(7, RunSetup::DEFAULT.at_level(0)),
             Run::new(7)
         );
+    }
+}
+
+/// The boss room at the end of the run: the `boss-room` scenarios.
+mod boss_room {
+    use super::*;
+
+    /// A run of `seed` that has cleared a room in `column` of the grid's
+    /// last floor, with health to spare, ready to move on.
+    fn on_last_floor(seed: u64, column: usize) -> Run {
+        let mut run = Run::new(seed);
+        run.health = 100;
+        jump_to(&mut run, MapPos::new(FLOOR_COUNT - 1, column));
+        if run.board.is_some() {
+            clear_room(&mut run);
+        }
+        run.offer = None;
+        assert_eq!(run.view().status(), RunStatus::InProgress);
+        run
+    }
+
+    /// A run of `seed` standing in the boss room, its board not started.
+    fn at_boss(seed: u64) -> Run {
+        let mut run = on_last_floor(seed, 2);
+        run.apply(RunAction::Enter(2)).unwrap();
+        run
+    }
+
+    fn boss_board(run: &Run) -> &Board {
+        run.board.as_ref().unwrap()
+    }
+
+    /// The boss mine's tile, once the board is started.
+    fn boss_tile(run: &Run) -> Pos {
+        let board = boss_board(run);
+        board
+            .view()
+            .tiles()
+            .map(|(at, _)| at)
+            .find(|&at| board.boss_at(at) == Some(true))
+            .unwrap()
+    }
+
+    /// Reveals every hidden safe tile, as the board's owner.
+    fn reveal_every_safe_tile(run: &mut Run) {
+        let safe: Vec<Pos> = hidden(run)
+            .into_iter()
+            .filter(|&at| boss_board(run).mine_at(at) == Some(false))
+            .collect();
+        for at in safe {
+            if run.view().board().unwrap().tile(at) == Some(TileView::Hidden) {
+                run.apply(reveal(at)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn entering_the_boss_room() {
+        for column in [0, 2, 4] {
+            let mut run = on_last_floor(4, column);
+            for refused in (0..MAP_WIDTH).filter(|&c| c != 2) {
+                assert_eq!(
+                    run.clone().apply(RunAction::Enter(refused)),
+                    Err(RunRejection::Unreachable)
+                );
+            }
+            let events = run.apply(RunAction::Enter(2)).unwrap();
+            assert_eq!(
+                events,
+                [RunEvent::RoomEntered {
+                    room: BOSS_ROOM,
+                    kind: RoomKind::Boss,
+                    danger: 0,
+                    board: Some((BOSS_BOARD, room_seed(4, BOSS_ROOM))),
+                }]
+            );
+            assert!(boss_board(&run).is_boss_board());
+            assert_eq!(run.view().floor(), BOSS_FLOOR);
+            assert_eq!(run.view().map().tile(BOSS_ROOM), MapTile::Boss);
+            assert_eq!(run.view().map().reachable().count(), 0);
+        }
+    }
+
+    #[test]
+    fn the_boss_is_shown_from_the_start() {
+        let run = Run::new(3);
+        assert_eq!(run.view().map().tile(BOSS_ROOM), MapTile::Boss);
+        assert_eq!(run.view().map().floors(), FLOOR_COUNT);
+    }
+
+    #[test]
+    fn same_boss_every_time() {
+        let mut first = at_boss(9);
+        // A different path to the boss: from column 4.
+        let mut second = on_last_floor(9, 4);
+        second.apply(RunAction::Enter(2)).unwrap();
+        for run in [&mut first, &mut second] {
+            run.apply(reveal(centre(run))).unwrap();
+        }
+        assert_eq!(boss_tile(&first), boss_tile(&second));
+        let mines = |run: &Run| -> Vec<Pos> {
+            hidden(run)
+                .into_iter()
+                .filter(|&at| boss_board(run).mine_at(at) == Some(true))
+                .collect()
+        };
+        assert_eq!(mines(&first), mines(&second));
+    }
+
+    #[test]
+    fn ordinary_mines_cost_health() {
+        let mut run = at_boss(11);
+        run.apply(reveal(centre(&run))).unwrap();
+        let mine = hidden(&run)
+            .into_iter()
+            .find(|&at| {
+                boss_board(&run).mine_at(at) == Some(true)
+                    && boss_board(&run).boss_at(at) == Some(false)
+            })
+            .unwrap();
+        let health = run.view().health();
+        let events = run.apply(reveal(mine)).unwrap();
+        assert!(events.contains(&RunEvent::HealthLost { health: health - 1 }));
+        assert_eq!(run.view().status(), RunStatus::InProgress);
+    }
+
+    #[test]
+    fn the_right_mark() {
+        for seed in 0..10 {
+            let mut run = at_boss(seed);
+            run.relics.push(Relic::Purse);
+            let gold = run.view().gold();
+            let (actions, events) = clear_room(&mut run);
+            assert!(
+                matches!(actions.last(), Some(RunAction::Board(Action::MarkBoss(_)))),
+                "seed {seed}"
+            );
+            assert_eq!(
+                events[events.len() - 2..],
+                [RunEvent::RoomCleared { room: BOSS_ROOM }, RunEvent::RunWon],
+                "seed {seed}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, RunEvent::GoldEarned { .. })),
+                "seed {seed}: the boss earns no gold"
+            );
+            assert_eq!(run.view().gold(), gold);
+            assert_eq!(run.view().status(), RunStatus::Won);
+        }
+    }
+
+    #[test]
+    fn a_wrong_mark() {
+        let mut run = at_boss(5);
+        run.apply(reveal(centre(&run))).unwrap();
+        reveal_every_safe_tile(&mut run);
+        assert_eq!(boss_board(&run).status(), BoardStatus::AwaitingMark);
+        let boss = boss_tile(&run);
+        let wrong = hidden(&run).into_iter().find(|&at| at != boss).unwrap();
+        let health = run.view().health();
+        let events = run
+            .apply(RunAction::Board(Action::MarkBoss(wrong)))
+            .unwrap();
+        assert_eq!(events.last(), Some(&RunEvent::RunLost));
+        assert!(events.contains(&RunEvent::Board(GameEvent::BossMarked {
+            pos: wrong,
+            right: false
+        })));
+        assert_eq!(run.view().health(), health);
+        assert_eq!(run.view().status(), RunStatus::Lost);
+    }
+
+    #[test]
+    fn revealing_the_boss() {
+        let mut run = at_boss(6);
+        run.health = 3;
+        run.apply(reveal(centre(&run))).unwrap();
+        let boss = boss_tile(&run);
+        let events = run.apply(reveal(boss)).unwrap();
+        assert_eq!(events.last(), Some(&RunEvent::RunLost));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RunEvent::HealthLost { .. }))
+        );
+        assert_eq!(run.view().health(), 3);
+        assert_eq!(run.view().status(), RunStatus::Lost);
+    }
+
+    /// A chord can hit ordinary mines and the boss in one move: each
+    /// ordinary hit still costs health, and only the boss's is free.
+    #[test]
+    fn a_chord_onto_the_boss() {
+        let size = i32::from(crate::BOSS_BOARD.width);
+        let neighbours = |at: Pos| -> Vec<Pos> {
+            let (x, y) = (i32::from(at.x), i32::from(at.y));
+            (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+                .filter(|&(nx, ny)| {
+                    (nx, ny) != (x, y) && (0..size).contains(&nx) && (0..size).contains(&ny)
+                })
+                .map(|(nx, ny)| Pos::new(u16::try_from(nx).unwrap(), u16::try_from(ny).unwrap()))
+                .collect()
+        };
+        let (mut charged_hits, mut chords) = (0, 0);
+        for seed in 0..400 {
+            let mut run = at_boss(seed);
+            run.health = 10;
+            run.apply(reveal(centre(&run))).unwrap();
+            let boss = boss_tile(&run);
+            let board = boss_board(&run);
+            // A hidden safe tile beside the boss and an ordinary mine, with
+            // enough hidden safe neighbours to flag wrongly.
+            let found = neighbours(boss).into_iter().find_map(|at| {
+                if board.mine_at(at) != Some(false)
+                    || run.view().board().unwrap().tile(at) != Some(TileView::Hidden)
+                {
+                    return None;
+                }
+                let around = neighbours(at);
+                let mines = around
+                    .iter()
+                    .filter(|&&n| board.mine_at(n) == Some(true))
+                    .count();
+                let hidden_safe: Vec<Pos> = around
+                    .iter()
+                    .copied()
+                    .filter(|&n| {
+                        board.mine_at(n) == Some(false)
+                            && run.view().board().unwrap().tile(n) == Some(TileView::Hidden)
+                    })
+                    .collect();
+                // The number counts the boss twice: with every ordinary
+                // mine flagged but one, it takes 3 wrong flags.
+                let wrong = 3;
+                (mines >= 2 && hidden_safe.len() >= wrong).then_some((
+                    at,
+                    around,
+                    hidden_safe,
+                    wrong,
+                ))
+            });
+            let Some((at, around, hidden_safe, wrong)) = found else {
+                continue;
+            };
+            run.apply(reveal(at)).unwrap();
+            let board = boss_board(&run);
+            let mut ordinary: Vec<Pos> = around
+                .iter()
+                .copied()
+                .filter(|&n| board.mine_at(n) == Some(true) && n != boss)
+                .collect();
+            ordinary.pop(); // left unflagged, for the chord to hit
+            let flags: Vec<Pos> = ordinary
+                .into_iter()
+                .chain(hidden_safe.into_iter().take(wrong))
+                .collect();
+            for &flag in &flags {
+                if run.view().board().unwrap().tile(flag) == Some(TileView::Hidden) {
+                    run.apply(RunAction::Board(Action::ToggleFlag(flag)))
+                        .unwrap();
+                }
+            }
+            let health = run.view().health();
+            let Ok(events) = run.apply(RunAction::Board(Action::Chord(at))) else {
+                continue; // a flood fill uncovered a tile meant for a flag
+            };
+            let hits: Vec<Pos> = events
+                .iter()
+                .filter_map(|event| match event {
+                    RunEvent::Board(GameEvent::MineHit { pos }) => Some(*pos),
+                    _ => None,
+                })
+                .collect();
+            if !hits.contains(&boss) {
+                continue;
+            }
+            let lost = events
+                .iter()
+                .filter(|e| matches!(e, RunEvent::HealthLost { .. }))
+                .count();
+            let ordinary_hits = hits.iter().filter(|&&hit| hit != boss).count();
+            assert_eq!(lost, ordinary_hits, "seed {seed}: {events:?}");
+            assert_eq!(usize::from(health - run.view().health()), ordinary_hits);
+            assert_eq!(run.view().status(), RunStatus::Lost);
+            charged_hits += ordinary_hits;
+            chords += 1;
+            if chords == 5 {
+                break;
+            }
+        }
+        assert!(
+            charged_hits > 0,
+            "no chord hit an ordinary mine before the boss"
+        );
+    }
+
+    #[test]
+    fn charm_and_the_boss() {
+        let mut run = at_boss(7);
+        run.relics.push(Relic::Charm);
+        run.apply(reveal(centre(&run))).unwrap();
+        let boss = boss_tile(&run);
+        let events = run.apply(reveal(boss)).unwrap();
+        assert!(!events.contains(&RunEvent::RelicUsed {
+            relic: Relic::Charm
+        }));
+        assert_eq!(run.view().status(), RunStatus::Lost);
+    }
+
+    #[test]
+    fn no_hint_while_waiting() {
+        let mut run = at_boss(8);
+        run.apply(reveal(centre(&run))).unwrap();
+        reveal_every_safe_tile(&mut run);
+        assert_eq!(boss_board(&run).status(), BoardStatus::AwaitingMark);
+        assert!(run.view().hint_charges() > 0);
+        let before = run.clone();
+        assert_eq!(run.apply(RunAction::Hint), Err(RunRejection::NothingToHint));
+        assert_eq!(run, before);
+    }
+
+    #[test]
+    fn detector_skips_the_boss() {
+        let mut checked = 0;
+        for seed in 0..200 {
+            let mut run = at_boss(seed);
+            run.relics.push(Relic::Detector);
+            run.apply(reveal(centre(&run))).unwrap();
+            if boss_board(&run).status() != BoardStatus::InProgress {
+                continue;
+            }
+            let boss = boss_tile(&run);
+            let flagged: Vec<Pos> = run
+                .view()
+                .board()
+                .unwrap()
+                .tiles()
+                .filter(|&(_, tile)| tile == TileView::Flagged)
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(flagged.len(), 1, "seed {seed}");
+            assert_ne!(flagged[0], boss, "seed {seed}");
+            assert_eq!(boss_board(&run).mine_at(flagged[0]), Some(true));
+            checked += 1;
+        }
+        assert!(checked > 100, "only {checked} boss boards checked");
+    }
+
+    /// On ordinary rooms Detector picks what it picked before the boss
+    /// filter: the same draw over every hidden mine.
+    #[test]
+    fn detector_unchanged_on_ordinary_rooms() {
+        for seed in 0..100 {
+            let mut plain = Run::new(seed);
+            plain.apply(reveal(centre(&plain))).unwrap();
+            let board = plain.board.as_ref().unwrap();
+            if board.status() != BoardStatus::InProgress {
+                continue;
+            }
+            let room = plain.view().position();
+            let mines: Vec<Pos> = hidden(&plain)
+                .into_iter()
+                .filter(|&at| board.mine_at(at) == Some(true))
+                .collect();
+            let mut rng = relics::draw_rng(seed, room, relics::Draw::Detector);
+            let before = mines[usize::try_from(rng.below(mines.len() as u64)).unwrap()];
+            let now =
+                relics::detector_tile(board, relics::draw_rng(seed, room, relics::Draw::Detector));
+            assert_eq!(now, Some(before), "seed {seed}");
+        }
     }
 }

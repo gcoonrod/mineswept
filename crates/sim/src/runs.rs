@@ -3,15 +3,16 @@
 
 use std::fmt;
 
-use mineswept_core::{Action, BoardConfig, BoardStatus, GameEvent, GameRng, TileView};
+use mineswept_core::{Action, BoardConfig, BoardStatus, BoardView, GameEvent, GameRng, TileView};
 use mineswept_meta::{Profile, RunSummary, Tally};
 use mineswept_run::{
-    Cost, Encounter, EncounterOption, Event, EventPool, FLOOR_COUNT, Gain, Loadout, MAP_WIDTH,
-    MapPos, Relic, RelicPool, RoomKind, Run, RunAction, RunEvent, RunRejection, RunSetup,
-    RunStatus, RunView, ShopItem, elite_chances,
+    BOSS_FLOOR, Cost, Encounter, EncounterOption, Event, EventPool, Gain, Loadout, MAP_WIDTH,
+    MapPos, RUN_FLOORS, Relic, RelicPool, RoomKind, Run, RunAction, RunEvent, RunRejection,
+    RunSetup, RunStatus, RunView, ShopItem, elite_chances,
 };
-use mineswept_solver::{HintKind, hint};
+use mineswept_solver::{HintKind, analyse, hint};
 
+use crate::agent::Move;
 use crate::agents::AgentKind;
 use crate::batch::{KEPT_LOSSES, wilson_interval};
 use crate::game::action_limit;
@@ -68,12 +69,14 @@ impl PathPolicy for CautiousPath {
 }
 
 /// The column among `reachable` with the lowest chance in `chances`; ties
-/// go to the column nearest the middle, then to the lower column.
+/// go to the column nearest the middle, then to the lower column. A column
+/// without a chance, the boss room's, counts as 0: it is never an elite.
 fn cautious_choice(chances: &[f64], reachable: impl Iterator<Item = usize>) -> Option<usize> {
     let middle = MAP_WIDTH / 2;
+    let chance = |column: usize| chances.get(column).copied().unwrap_or(0.0);
     reachable.min_by(|&a, &b| {
-        chances[a]
-            .total_cmp(&chances[b])
+        chance(a)
+            .total_cmp(&chance(b))
             .then(a.abs_diff(middle).cmp(&b.abs_diff(middle)))
             .then(a.cmp(&b))
     })
@@ -148,6 +151,24 @@ pub enum RunOutcome {
     Abandoned(RunAbandoned),
 }
 
+/// How a simulated run fared in the boss room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BossEnding {
+    /// The run ended before the boss room.
+    #[default]
+    NotReached,
+    /// The boss was beaten: the run is won.
+    Beaten,
+    /// The boss mine was revealed.
+    Revealed,
+    /// A tile other than the boss was marked.
+    WrongMark,
+    /// Health ran out on the boss board.
+    Health,
+    /// The run was abandoned in the boss room.
+    Abandoned,
+}
+
 /// Everything about one simulated run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
@@ -157,8 +178,11 @@ pub struct RunRecord {
     pub actions: Vec<RunAction>,
     /// How the run ended.
     pub outcome: RunOutcome,
-    /// The floor the run ended on, 0-based.
+    /// The floor the run ended on, 0-based: [`BOSS_FLOOR`] in the boss
+    /// room.
     pub floor: usize,
+    /// How the run fared in the boss room.
+    pub boss: BossEnding,
     /// Health left.
     pub health: u8,
     /// Mines revealed.
@@ -228,7 +252,7 @@ impl RunRecord {
     #[must_use]
     pub fn floors_cleared(&self) -> usize {
         if self.outcome == RunOutcome::Won {
-            FLOOR_COUNT
+            RUN_FLOORS
         } else {
             self.floor
         }
@@ -379,6 +403,14 @@ fn board_config(run: &Run) -> BoardConfig {
 
 impl RunRecord {
     /// A record of a run from `setup` not yet played.
+    /// Records where `run`, now over, ended: its floor, its health and
+    /// how it fared in the boss room.
+    fn finish(&mut self, run: &Run) {
+        self.floor = run.view().floor();
+        self.health = run.view().health();
+        self.boss = boss_ending(run, self.outcome);
+    }
+
     fn new(seed: u64, setup: RunSetup) -> Self {
         let tally = Tally::with_setup(setup);
         Self {
@@ -389,6 +421,7 @@ impl RunRecord {
             actions: Vec::new(),
             outcome: RunOutcome::Won,
             floor: 0,
+            boss: BossEnding::NotReached,
             health: 0,
             mines_hit: 0,
             elites: 0,
@@ -571,9 +604,12 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions
             }
             room_actions += 1;
             let board = run.view().board().expect("a room in play has a board");
-            let mv = room_agent.next_move(&board);
+            // No hint charge is spent on the boss's mark.
+            let mark = boss_mark(board);
+            let mv = mark.unwrap_or_else(|| room_agent.next_move(&board));
             let in_puzzle = run.view().puzzle().is_some();
-            if mv.guess && hints && !in_puzzle && run.view().hint_charges() > 0 {
+            let hinted = mark.is_none() && hints && !in_puzzle;
+            if mv.guess && hinted && run.view().hint_charges() > 0 {
                 record.actions.push(RunAction::Hint);
                 if let Err(rejection) = run.apply(RunAction::Hint) {
                     break RunOutcome::Abandoned(RunAbandoned::Refused {
@@ -624,9 +660,42 @@ pub fn play_run(seed: u64, agent: AgentKind, path: PathKind, options: RunOptions
             record.count(event, &mut bought_here, puzzle);
         }
     };
-    record.floor = run.view().floor();
-    record.health = run.view().health();
+    record.finish(&run);
     record
+}
+
+/// On a boss board waiting for the mark, the solver's mark, whichever agent
+/// plays.
+fn boss_mark(board: BoardView<'_>) -> Option<Move> {
+    if board.status() != BoardStatus::AwaitingMark {
+        return None;
+    }
+    analyse(board).recommend().map(|mark| Move {
+        action: Action::MarkBoss(mark.pos),
+        guess: mark.guess,
+    })
+}
+
+/// How `run`, which ended with `outcome`, fared in the boss room.
+fn boss_ending(run: &Run, outcome: RunOutcome) -> BossEnding {
+    let view = run.view();
+    if view.floor() != BOSS_FLOOR {
+        return BossEnding::NotReached;
+    }
+    match outcome {
+        RunOutcome::Won => BossEnding::Beaten,
+        RunOutcome::Abandoned(_) => BossEnding::Abandoned,
+        RunOutcome::Lost => {
+            // The board's game-over details say how a boss board was lost;
+            // a board still in play was lost to health.
+            let over = view.board().and_then(|board| board.game_over().cloned());
+            match over {
+                Some(over) if over.mark.is_some() => BossEnding::WrongMark,
+                Some(over) if over.hit.is_some() && over.hit == over.boss => BossEnding::Revealed,
+                _ => BossEnding::Health,
+            }
+        }
+    }
 }
 
 /// What happened over a batch of simulated runs.
@@ -648,8 +717,19 @@ pub struct RunBatchReport {
     pub lost: u32,
     /// Runs abandoned.
     pub abandoned: u32,
-    /// For each floor, the runs lost or abandoned there.
-    pub ended_on: [u32; FLOOR_COUNT],
+    /// For each floor, the boss floor last, the runs lost or abandoned
+    /// there.
+    pub ended_on: [u32; RUN_FLOORS],
+    /// Runs that reached the boss room.
+    pub boss_reached: u32,
+    /// Runs that beat the boss.
+    pub boss_beaten: u32,
+    /// Runs lost by revealing the boss mine.
+    pub boss_revealed: u32,
+    /// Runs lost by marking the wrong tile.
+    pub boss_wrong_marks: u32,
+    /// Runs whose health ran out on the boss board.
+    pub boss_health: u32,
     /// Health left, summed over won runs.
     pub health_at_wins: u64,
     /// Mines hit over all runs.
@@ -867,7 +947,7 @@ impl RunBatchReport {
     /// 0-based: those that never cleared a room on it.
     #[must_use]
     pub fn ended_before(&self, floor: usize) -> f64 {
-        let ended: u32 = self.ended_on[..floor.min(FLOOR_COUNT)].iter().sum();
+        let ended: u32 = self.ended_on[..floor.min(RUN_FLOORS)].iter().sum();
         f64::from(ended) / f64::from(self.runs.max(1))
     }
 }
@@ -893,7 +973,12 @@ pub fn run_runs(
         won: 0,
         lost: 0,
         abandoned: 0,
-        ended_on: [0; FLOOR_COUNT],
+        ended_on: [0; RUN_FLOORS],
+        boss_reached: 0,
+        boss_beaten: 0,
+        boss_revealed: 0,
+        boss_wrong_marks: 0,
+        boss_health: 0,
         health_at_wins: 0,
         mines_hit: 0,
         elites: 0,
@@ -924,6 +1009,14 @@ pub fn run_runs(
         let record = play_run(seed, agent, path, options);
         report.profile.record(&record.summary);
         report.floors_cleared += record.floors_cleared() as u64;
+        report.boss_reached += u32::from(record.boss != BossEnding::NotReached);
+        match record.boss {
+            BossEnding::Beaten => report.boss_beaten += 1,
+            BossEnding::Revealed => report.boss_revealed += 1,
+            BossEnding::WrongMark => report.boss_wrong_marks += 1,
+            BossEnding::Health => report.boss_health += 1,
+            BossEnding::NotReached | BossEnding::Abandoned => {}
+        }
         report.shop_visits += u64::from(record.shop_visits);
         report.shop_buys += u64::from(record.shop_buys);
         report.shop_wanting += u64::from(record.shop_wanting);
@@ -1130,7 +1223,7 @@ impl fmt::Display for RunBatchReport {
         writeln!(f, "lost       {:>6}", self.lost)?;
         writeln!(f, "abandoned  {:>6}", self.abandoned)?;
         write!(f, "ended on floor    ")?;
-        for floor in 1..=FLOOR_COUNT {
+        for floor in 1..=RUN_FLOORS {
             write!(f, "{floor:>6}")?;
         }
         writeln!(f)?;
@@ -1139,6 +1232,15 @@ impl fmt::Display for RunBatchReport {
             write!(f, "{ended:>6}")?;
         }
         writeln!(f)?;
+        writeln!(
+            f,
+            "boss reached {}: beaten {}, lost on the boss {}, wrong marks {}, lost to health {}",
+            self.boss_reached,
+            self.boss_beaten,
+            self.boss_revealed,
+            self.boss_wrong_marks,
+            self.boss_health
+        )?;
         match self.mean_health_at_win() {
             Some(health) => writeln!(f, "health left after a win  {health:>5.2}")?,
             None => writeln!(f, "health left after a win      -")?,
@@ -1377,11 +1479,11 @@ mod tests {
             .zip(0_u64..)
             .map(|(&runs, floor)| floor * u64::from(runs))
             .sum();
-        let won = u64::from(report.won) * u64::try_from(FLOOR_COUNT).unwrap();
+        let won = u64::from(report.won) * u64::try_from(RUN_FLOORS).unwrap();
         assert_eq!(report.floors_cleared, won + lost);
         let won_run = RunRecord {
             outcome: RunOutcome::Won,
-            floor: FLOOR_COUNT - 1,
+            floor: BOSS_FLOOR,
             ..play_run(
                 0,
                 AgentKind::Solver,
@@ -1389,7 +1491,81 @@ mod tests {
                 RunOptions::default(),
             )
         };
-        assert_eq!(won_run.floors_cleared(), FLOOR_COUNT);
+        assert_eq!(won_run.floors_cleared(), RUN_FLOORS);
+    }
+
+    /// Runs that reach the boss's mark play the solver's mark, whatever
+    /// the agent, and none is abandoned.
+    #[test]
+    fn through_the_boss_room() {
+        let mut marked = 0;
+        for seed in 0..200 {
+            let record = play_run(
+                seed,
+                AgentKind::Random,
+                PathKind::Random,
+                RunOptions::default(),
+            );
+            assert!(
+                !matches!(record.outcome, RunOutcome::Abandoned(_)),
+                "seed {seed}: {:?}",
+                record.outcome
+            );
+            if let Some(RunAction::Board(Action::MarkBoss(_))) = record.actions.last() {
+                marked += 1;
+                assert!(
+                    matches!(record.boss, BossEnding::Beaten | BossEnding::WrongMark),
+                    "seed {seed}"
+                );
+            }
+        }
+        // The random agent never reaches the mark: the fallible agent with
+        // hints does, and plays the solver's mark without spending a hint.
+        let mut fallible = 0;
+        for seed in 0..400 {
+            let record = play_run(
+                seed,
+                AgentKind::Fallible,
+                PathKind::Cautious,
+                RunOptions::with_hints(),
+            );
+            let Some((RunAction::Board(Action::MarkBoss(_)), before)) = record.actions.split_last()
+            else {
+                continue;
+            };
+            assert_ne!(before.last(), Some(&RunAction::Hint), "seed {seed}");
+            assert!(
+                matches!(record.boss, BossEnding::Beaten | BossEnding::WrongMark),
+                "seed {seed}"
+            );
+            fallible += 1;
+            if fallible == 3 {
+                break;
+            }
+        }
+        assert_eq!(fallible, 3, "random {marked}");
+    }
+
+    #[test]
+    fn boss_lines_add_up() {
+        let report = run_runs(
+            AgentKind::Solver,
+            PathKind::Cautious,
+            RunOptions::default(),
+            300,
+            0,
+        );
+        assert_eq!(report.boss_beaten, report.won);
+        // Every run that reached the boss beat it or ended there; those
+        // that ended there were lost in one of three ways, or abandoned.
+        let ended_at_boss = report.ended_on[BOSS_FLOOR];
+        assert_eq!(report.boss_reached, report.boss_beaten + ended_at_boss);
+        assert!(
+            report.boss_revealed + report.boss_wrong_marks + report.boss_health <= ended_at_boss
+        );
+        assert_eq!(report.boss_wrong_marks, 0);
+        assert!(report.boss_reached > 0);
+        assert!(report.to_string().contains("boss reached "), "{report}");
     }
 
     #[test]
@@ -1636,7 +1812,7 @@ mod tests {
                     .all(|relic| relics.contains(relic))
             );
             gained += run.view().relics().len();
-            for floor in 0..FLOOR_COUNT {
+            for floor in 0..mineswept_run::FLOOR_COUNT {
                 for column in 0..MAP_WIDTH {
                     if let mineswept_run::MapTile::Entered {
                         kind: RoomKind::Encounter(Encounter::Event(event)),
@@ -1674,7 +1850,8 @@ mod tests {
         );
         assert_eq!(profile.puzzles, report.puzzles_solved);
         assert!(report.won > 0);
-        assert_eq!(level.best_floor, 6);
+        // Floor 7: won runs beat the boss.
+        assert_eq!(level.best_floor, 7);
     }
 
     #[test]
@@ -1940,13 +2117,15 @@ mod tests {
                     let view = run.view();
                     let chances = elite_chances(view.map());
                     let reachable: Vec<usize> = view.map().reachable().map(|r| r.column).collect();
+                    // No chances for the boss room: it is never an elite.
+                    let chance = |c: usize| chances.get(c).copied().unwrap_or(0.0);
                     let lowest = reachable
                         .iter()
-                        .map(|&c| chances[c])
+                        .map(|&c| chance(c))
                         .fold(f64::INFINITY, f64::min);
                     let choice = CautiousPath.choose(&view);
                     assert!(reachable.contains(&choice), "seed {seed}");
-                    assert_eq!(chances[choice], lowest, "seed {seed}");
+                    assert_eq!(chance(choice), lowest, "seed {seed}");
                     choices += 1;
                 }
                 run.apply(action).unwrap();
@@ -2109,7 +2288,7 @@ mod tests {
         failures
     }
 
-    /// The difficulty target: run in release with
+    /// The difficulty target, the boss included: run in release with
     /// `cargo test --release -p mineswept-sim -- --ignored difficulty`.
     #[test]
     #[ignore = "plays 4,000 runs: release builds only"]
@@ -2131,6 +2310,11 @@ mod tests {
         println!("{solver}\n{rules}");
         let rate = solver.win_rate();
         assert!((0.45..=0.55).contains(&rate), "solver wins {rate}");
+        // The boss is beatable: at least 80% of the runs that reach it win,
+        // and the solver never marks wrong.
+        let beaten = f64::from(solver.boss_beaten) / f64::from(solver.boss_reached.max(1));
+        assert!(beaten >= 0.8, "the boss is beaten in {beaten} of its runs");
+        assert_eq!(solver.boss_wrong_marks, 0);
         // Floors 1 to 4 are 0 to 3.
         assert!(
             rules.ended_before(4) > 0.5,

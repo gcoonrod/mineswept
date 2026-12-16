@@ -1,6 +1,7 @@
 //! Counters and the end banners, built with `bevy_ui`.
 
 use bevy::prelude::*;
+use mineswept_core::BoardStatus;
 use mineswept_run::{Gain, MapTile, PuzzleView, Relic, RoomKind, RunView};
 
 use crate::game::Game;
@@ -52,6 +53,8 @@ pub struct RunLine<'a> {
     pub puzzle: Option<PuzzleView>,
     /// The ladder level.
     pub level: u8,
+    /// Whether the boss board waits for the boss's mark.
+    pub awaiting_mark: bool,
 }
 
 impl<'a> RunLine<'a> {
@@ -74,6 +77,9 @@ impl<'a> RunLine<'a> {
             relics: run.relics(),
             puzzle: run.puzzle(),
             level: run.setup().level,
+            awaiting_mark: run
+                .board()
+                .is_some_and(|board| board.status() == BoardStatus::AwaitingMark),
         }
     }
 }
@@ -100,11 +106,15 @@ pub fn puzzle_text(puzzle: PuzzleView) -> String {
     }
 }
 
+/// The second HUD line while the boss board waits for the mark.
+pub const MARK_PROMPT: &str = "Every safe tile is open: click the tile hiding the boss";
+
 /// The HUD's counter text, without the hint line.
 ///
 /// - In a run's room: floor, health, gold, mines, flags, hint charges left
 ///   and the run's seed, then `Elite` in an elite room. In a puzzle, a
-///   second line gives the puzzle's goal and reward, or its outcome.
+///   second line gives the puzzle's goal and reward, or its outcome. On a
+///   boss board waiting for the mark, a second line asks for it.
 /// - On the map: the cleared floor, health, gold, hint charges and seed, and
 ///   on a second line where to go next.
 /// - In a run with relics, a last line lists them.
@@ -151,6 +161,10 @@ pub fn hud_text(
             text.push('\n');
             text.push_str(&puzzle_text(puzzle));
         }
+        if run.awaiting_mark {
+            text.push('\n');
+            text.push_str(MARK_PROMPT);
+        }
         text
     };
     if !run.relics.is_empty() {
@@ -191,10 +205,12 @@ fn update_counters(
 /// The banner shown at the end of a run or single board.
 ///
 /// In a run, the milestones it earned and the level it opened (`last`)
-/// come first, a line each.
-pub fn banner_text(in_run: bool, won: bool, last: &LastRecord) -> String {
+/// come first, a line each. A run lost with health left (`health`) was lost
+/// to the boss.
+pub fn banner_text(in_run: bool, won: bool, health: u8, last: &LastRecord) -> String {
     let end = match (in_run, won) {
-        (true, true) => "Dungeon cleared!  Press R to continue",
+        (true, true) => "The boss is beaten: dungeon cleared!  Press R to continue",
+        (true, false) if health > 0 => "The boss won.  Press R to continue",
         (true, false) => "Out of health.  Press R to continue",
         (false, true) => "Board cleared!  Press R for a new board",
         (false, false) => "Boom.  Press R to try again",
@@ -227,7 +243,13 @@ fn spawn_banner(
     game: Res<Game>,
     last: Res<LastRecord>,
 ) {
-    let message = banner_text(game.run_view().is_some(), outcome.0 == Some(true), &last);
+    let health = game.run_view().map_or(0, |run| run.health());
+    let message = banner_text(
+        game.run_view().is_some(),
+        outcome.0 == Some(true),
+        health,
+        &last,
+    );
     commands.spawn((
         DespawnOnExit(AppState::GameOver),
         Text::new(message),
@@ -251,7 +273,7 @@ mod tests {
 
     const ROOM: RunLine = RunLine {
         floor: 2,
-        floors: 6,
+        floors: 7,
         health: 2,
         max_health: 3,
         gold: 30,
@@ -260,6 +282,7 @@ mod tests {
         relics: &[],
         puzzle: None,
         level: 0,
+        awaiting_mark: false,
     };
 
     #[test]
@@ -315,7 +338,7 @@ mod tests {
     fn room() {
         assert_eq!(
             hud_text(Some(ROOM), AppState::Playing, 12, 3, 9, 42),
-            "Floor 2/6   Health 2/3   Gold 30   Mines 12   Flags 3   Hints 1   Seed 42"
+            "Floor 2/7   Health 2/3   Gold 30   Mines 12   Flags 3   Hints 1   Seed 42"
         );
     }
 
@@ -332,7 +355,7 @@ mod tests {
     fn map() {
         assert_eq!(
             hud_text(Some(ROOM), AppState::Map, 12, 3, 9, 42),
-            "Floor 2/6 cleared   Health 2/3   Gold 30   Hints 1   Seed 42\nChoose a room on floor 3"
+            "Floor 2/7 cleared   Health 2/3   Gold 30   Hints 1   Seed 42\nChoose a room on floor 3"
         );
     }
 
@@ -346,7 +369,7 @@ mod tests {
         };
         assert_eq!(
             hud_text(Some(line), AppState::Playing, 12, 3, 9, 42),
-            "Floor 2/6   Health 4/4   Gold 30   Mines 12   Flags 3   Hints 1   Seed 42\nRelics: Heart, Lantern"
+            "Floor 2/7   Health 4/4   Gold 30   Mines 12   Flags 3   Hints 1   Seed 42\nRelics: Heart, Lantern"
         );
         assert!(
             hud_text(Some(line), AppState::Map, 12, 3, 9, 42).ends_with("\nRelics: Heart, Lantern")
@@ -372,15 +395,37 @@ mod tests {
     fn banners() {
         let none = LastRecord::default();
         assert_eq!(
-            banner_text(true, true, &none),
-            "Dungeon cleared!  Press R to continue"
+            banner_text(true, true, 2, &none),
+            "The boss is beaten: dungeon cleared!  Press R to continue"
         );
         assert_eq!(
-            banner_text(true, false, &none),
+            banner_text(true, false, 0, &none),
             "Out of health.  Press R to continue"
         );
-        assert!(banner_text(false, true, &none).starts_with("Board cleared!"));
-        assert!(banner_text(false, false, &none).starts_with("Boom."));
+        assert!(banner_text(false, true, 0, &none).starts_with("Board cleared!"));
+        assert!(banner_text(false, false, 0, &none).starts_with("Boom."));
+    }
+
+    /// Revealing the boss, or a wrong mark, loses with health left.
+    #[test]
+    fn lost_to_the_boss() {
+        let none = LastRecord::default();
+        assert_eq!(
+            banner_text(true, false, 2, &none),
+            "The boss won.  Press R to continue"
+        );
+    }
+
+    #[test]
+    fn waiting_for_the_mark() {
+        let line = RunLine {
+            awaiting_mark: true,
+            ..ROOM
+        };
+        let text = hud_text(Some(line), AppState::Playing, 40, 0, 0, 42);
+        assert!(text.ends_with(&format!("\n{MARK_PROMPT}")), "{text}");
+        let text = hud_text(Some(ROOM), AppState::Playing, 40, 0, 0, 42);
+        assert!(!text.contains(MARK_PROMPT));
     }
 
     #[test]
@@ -391,7 +436,7 @@ mod tests {
             opened: None,
         };
         assert_eq!(
-            banner_text(true, false, &floor_3),
+            banner_text(true, false, 0, &floor_3),
             "New: Reach floor 3: unlocks Spyglass\nOut of health.  Press R to continue"
         );
         let won = LastRecord {
@@ -399,12 +444,12 @@ mod tests {
             opened: Some(1),
         };
         assert_eq!(
-            banner_text(true, true, &won),
-            "New: Win a run: unlocks Lantern\nLevel 1 is open\nDungeon cleared!  Press R to continue"
+            banner_text(true, true, 3, &won),
+            "New: Win a run: unlocks Lantern\nLevel 1 is open\nThe boss is beaten: dungeon cleared!  Press R to continue"
         );
         // Single boards earn nothing.
         assert_eq!(
-            banner_text(false, true, &won),
+            banner_text(false, true, 3, &won),
             "Board cleared!  Press R for a new board"
         );
     }
@@ -414,12 +459,12 @@ mod tests {
         let line = RunLine { level: 2, ..ROOM };
         let room = hud_text(Some(line), AppState::Playing, 12, 3, 9, 42);
         assert!(
-            room.starts_with("Floor 2/6   Level 2   Health 2/3"),
+            room.starts_with("Floor 2/7   Level 2   Health 2/3"),
             "{room}"
         );
         let map = hud_text(Some(line), AppState::Map, 12, 3, 9, 42);
         assert!(
-            map.starts_with("Floor 2/6 cleared   Level 2   Health"),
+            map.starts_with("Floor 2/7 cleared   Level 2   Health"),
             "{map}"
         );
         let plain = hud_text(Some(ROOM), AppState::Playing, 12, 3, 9, 42);
