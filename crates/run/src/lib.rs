@@ -916,13 +916,18 @@ impl Run {
     /// Charm absorbs it. The boss mine is not charged: its hit loses the
     /// board, and with it the run.
     fn push_board_events(&mut self, board_events: Vec<GameEvent>, events: &mut Vec<RunEvent>) {
-        let lost = board_events
-            .iter()
-            .any(|event| matches!(event, GameEvent::GameLost { .. }));
         for event in board_events {
-            let hit = matches!(event, GameEvent::MineHit { .. });
+            // A chord can hit ordinary mines before the boss: only the
+            // boss's own hit goes uncharged.
+            let charged = match event {
+                GameEvent::MineHit { pos } => self
+                    .board
+                    .as_ref()
+                    .is_none_or(|board| board.boss_at(pos) != Some(true)),
+                _ => false,
+            };
             events.push(RunEvent::Board(event));
-            if !hit || lost || self.health == 0 {
+            if !charged || self.health == 0 {
                 continue;
             }
             if self.charm_ready && self.relics.contains(&Relic::Charm) {

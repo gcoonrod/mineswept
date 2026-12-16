@@ -3597,6 +3597,114 @@ mod boss_room {
         assert_eq!(run.view().status(), RunStatus::Lost);
     }
 
+    /// A chord can hit ordinary mines and the boss in one move: each
+    /// ordinary hit still costs health, and only the boss's is free.
+    #[test]
+    fn a_chord_onto_the_boss() {
+        let size = i32::from(crate::BOSS_BOARD.width);
+        let neighbours = |at: Pos| -> Vec<Pos> {
+            let (x, y) = (i32::from(at.x), i32::from(at.y));
+            (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+                .filter(|&(nx, ny)| {
+                    (nx, ny) != (x, y) && (0..size).contains(&nx) && (0..size).contains(&ny)
+                })
+                .map(|(nx, ny)| Pos::new(u16::try_from(nx).unwrap(), u16::try_from(ny).unwrap()))
+                .collect()
+        };
+        let (mut charged_hits, mut chords) = (0, 0);
+        for seed in 0..400 {
+            let mut run = at_boss(seed);
+            run.health = 10;
+            run.apply(reveal(centre(&run))).unwrap();
+            let boss = boss_tile(&run);
+            let board = boss_board(&run);
+            // A hidden safe tile beside the boss and an ordinary mine, with
+            // enough hidden safe neighbours to flag wrongly.
+            let found = neighbours(boss).into_iter().find_map(|at| {
+                if board.mine_at(at) != Some(false)
+                    || run.view().board().unwrap().tile(at) != Some(TileView::Hidden)
+                {
+                    return None;
+                }
+                let around = neighbours(at);
+                let mines = around
+                    .iter()
+                    .filter(|&&n| board.mine_at(n) == Some(true))
+                    .count();
+                let hidden_safe: Vec<Pos> = around
+                    .iter()
+                    .copied()
+                    .filter(|&n| {
+                        board.mine_at(n) == Some(false)
+                            && run.view().board().unwrap().tile(n) == Some(TileView::Hidden)
+                    })
+                    .collect();
+                // The number counts the boss twice: with every ordinary
+                // mine flagged but one, it takes 3 wrong flags.
+                let wrong = 3;
+                (mines >= 2 && hidden_safe.len() >= wrong).then_some((
+                    at,
+                    around,
+                    hidden_safe,
+                    wrong,
+                ))
+            });
+            let Some((at, around, hidden_safe, wrong)) = found else {
+                continue;
+            };
+            run.apply(reveal(at)).unwrap();
+            let board = boss_board(&run);
+            let mut ordinary: Vec<Pos> = around
+                .iter()
+                .copied()
+                .filter(|&n| board.mine_at(n) == Some(true) && n != boss)
+                .collect();
+            ordinary.pop(); // left unflagged, for the chord to hit
+            let flags: Vec<Pos> = ordinary
+                .into_iter()
+                .chain(hidden_safe.into_iter().take(wrong))
+                .collect();
+            for &flag in &flags {
+                if run.view().board().unwrap().tile(flag) == Some(TileView::Hidden) {
+                    run.apply(RunAction::Board(Action::ToggleFlag(flag)))
+                        .unwrap();
+                }
+            }
+            let health = run.view().health();
+            let Ok(events) = run.apply(RunAction::Board(Action::Chord(at))) else {
+                continue; // a flood fill uncovered a tile meant for a flag
+            };
+            let hits: Vec<Pos> = events
+                .iter()
+                .filter_map(|event| match event {
+                    RunEvent::Board(GameEvent::MineHit { pos }) => Some(*pos),
+                    _ => None,
+                })
+                .collect();
+            if !hits.contains(&boss) {
+                continue;
+            }
+            let lost = events
+                .iter()
+                .filter(|e| matches!(e, RunEvent::HealthLost { .. }))
+                .count();
+            let ordinary_hits = hits.iter().filter(|&&hit| hit != boss).count();
+            assert_eq!(lost, ordinary_hits, "seed {seed}: {events:?}");
+            assert_eq!(usize::from(health - run.view().health()), ordinary_hits);
+            assert_eq!(run.view().status(), RunStatus::Lost);
+            charged_hits += ordinary_hits;
+            chords += 1;
+            if chords == 5 {
+                break;
+            }
+        }
+        assert!(
+            charged_hits > 0,
+            "no chord hit an ordinary mine before the boss"
+        );
+    }
+
     #[test]
     fn charm_and_the_boss() {
         let mut run = at_boss(7);

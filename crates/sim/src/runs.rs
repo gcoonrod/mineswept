@@ -1519,20 +1519,31 @@ mod tests {
                 );
             }
         }
-        // The random agent rarely clears a whole run: the solver agent's
-        // runs below reach the mark often.
-        let solver = (0..30)
-            .map(|seed| {
-                play_run(
-                    seed,
-                    AgentKind::Solver,
-                    PathKind::Cautious,
-                    RunOptions::default(),
-                )
-            })
-            .filter(|record| record.boss == BossEnding::Beaten)
-            .count();
-        assert!(marked + solver > 5, "random {marked}, solver {solver}");
+        // The random agent never reaches the mark: the fallible agent with
+        // hints does, and plays the solver's mark without spending a hint.
+        let mut fallible = 0;
+        for seed in 0..400 {
+            let record = play_run(
+                seed,
+                AgentKind::Fallible,
+                PathKind::Cautious,
+                RunOptions::with_hints(),
+            );
+            let Some((RunAction::Board(Action::MarkBoss(_)), before)) = record.actions.split_last()
+            else {
+                continue;
+            };
+            assert_ne!(before.last(), Some(&RunAction::Hint), "seed {seed}");
+            assert!(
+                matches!(record.boss, BossEnding::Beaten | BossEnding::WrongMark),
+                "seed {seed}"
+            );
+            fallible += 1;
+            if fallible == 3 {
+                break;
+            }
+        }
+        assert_eq!(fallible, 3, "random {marked}");
     }
 
     #[test]
