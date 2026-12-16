@@ -22,7 +22,7 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
-use mineswept_run::{FLOOR_COUNT, MAX_LEVEL};
+use mineswept_run::{MAX_LEVEL, RUN_FLOORS};
 
 use crate::profile::{LevelRecord, Profile};
 use crate::unlocks::{ELITES_IN_A_RUN, FLOOR_MILESTONES, Milestone, PUZZLES_SOLVED};
@@ -150,7 +150,7 @@ fn level_line(words: &[&str], line: usize) -> Result<(u8, LevelRecord), ProfileE
     if record.wins > record.runs {
         return inconsistent("more wins than runs");
     }
-    if record.best_floor == 0 || usize::from(record.best_floor) > FLOOR_COUNT {
+    if record.best_floor == 0 || usize::from(record.best_floor) > RUN_FLOORS {
         return inconsistent("best floor out of range");
     }
     let level = number(level, line)?;
@@ -726,7 +726,9 @@ mod tests {
 
     #[test]
     fn best_floor_out_of_range() {
-        for best in ["best 0", "best 7"] {
+        // A best floor of 7 is the boss floor; 8 is beyond it.
+        assert!(Profile::from_text(&VALID.replace("best 6", "best 7")).is_ok());
+        for best in ["best 0", "best 8"] {
             assert_eq!(
                 read_err(&VALID.replace("best 6", best)),
                 ProfileError::at(6, ProfileErrorKind::Inconsistent("best floor out of range"))

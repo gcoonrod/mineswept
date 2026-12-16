@@ -3,7 +3,7 @@
 use bevy::diagnostic::FrameCount;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use mineswept_core::{Action, Pos, TileView};
+use mineswept_core::{Action, BoardStatus, Pos, TileView};
 
 use crate::config::{Settings, fresh_seed};
 use crate::game::Game;
@@ -27,6 +27,12 @@ pub fn click_action(button: PointerButton, tile: Option<TileView>, pos: Pos) -> 
     }
 }
 
+/// The action a click sends while a boss board waits for the mark: any
+/// button on a covered tile marks it, and a revealed tile ignores clicks.
+pub fn mark_action(tile: Option<TileView>, pos: Pos) -> Option<Action> {
+    matches!(tile, Some(TileView::Hidden | TileView::Flagged)).then_some(Action::MarkBoss(pos))
+}
+
 /// Observer on every tile.
 pub fn on_tile_click(
     click: On<PointerClick>,
@@ -43,7 +49,14 @@ pub fn on_tile_click(
     let Some(board) = game.board_view() else {
         return;
     };
-    let action = click_action(click.button, board.tile(tile.pos), tile.pos);
+    let action = if board.status() == BoardStatus::AwaitingMark {
+        let Some(action) = mark_action(board.tile(tile.pos), tile.pos) else {
+            return;
+        };
+        action
+    } else {
+        click_action(click.button, board.tile(tile.pos), tile.pos)
+    };
     latency.clicked = Some((real_time.elapsed(), frame_count.0));
     actions.write(PlayerAction(action));
 }
@@ -110,5 +123,20 @@ mod tests {
             let action = click_action(PointerButton::Middle, Some(tile), POS);
             assert_eq!(action, Action::Chord(POS));
         }
+    }
+
+    #[test]
+    fn marking_a_tile() {
+        for tile in [TileView::Hidden, TileView::Flagged] {
+            assert_eq!(mark_action(Some(tile), POS), Some(Action::MarkBoss(POS)));
+        }
+    }
+
+    #[test]
+    fn revealed_tiles_ignore_clicks() {
+        for tile in [TileView::Revealed(2), TileView::Detonated] {
+            assert_eq!(mark_action(Some(tile), POS), None);
+        }
+        assert_eq!(mark_action(None, POS), None);
     }
 }

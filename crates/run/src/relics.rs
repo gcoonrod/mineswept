@@ -255,6 +255,8 @@ pub(crate) fn detector_tile(board: &Board, rng: GameRng) -> Option<Pos> {
     let mines: Vec<Pos> = positions(board)
         .filter(|&pos| view.tile(pos) == Some(TileView::Hidden))
         .filter(|&pos| board.mine_at(pos) == Some(true))
+        // Never the boss: flagging it would give the mark away.
+        .filter(|&pos| board.boss_at(pos) != Some(true))
         .collect();
     pick(&mines, rng)
 }

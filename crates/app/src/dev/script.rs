@@ -59,7 +59,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PrimaryWindow, WindowRef};
 use mineswept_core::{Action, BoardStatus, Pos, TileView};
 use mineswept_run::{
-    Encounter, Loadout, MAX_LEVEL, MapPos, MapTile, Relic, RoomKind, RunView, ShopItem,
+    BOSS_ROOM, Encounter, Loadout, MAX_LEVEL, MapPos, MapTile, Relic, RoomKind, RunView, ShopItem,
 };
 use mineswept_solver::{HintKind, analyse, hint};
 
@@ -282,7 +282,15 @@ struct Inspect<'w, 's> {
 fn map_dump(run: RunView<'_>) -> String {
     let map = run.map();
     let reachable: Vec<MapPos> = map.reachable().collect();
-    let mut lines = Vec::new();
+    // The boss room first, above the middle column: `BB`, or `B?` once
+    // reachable.
+    let boss = if reachable.contains(&BOSS_ROOM) {
+        "B?"
+    } else {
+        "BB"
+    };
+    let pad = "   ".repeat(BOSS_ROOM.column);
+    let mut lines = vec![format!("{pad}{boss}")];
     for floor in (0..map.floors()).rev() {
         let mut line = String::new();
         for column in 0..map.width() {
@@ -292,6 +300,7 @@ fn map_dump(run: RunView<'_>) -> String {
                 MapTile::Fogged { shop: true } => "$$".to_owned(),
                 MapTile::Fogged { shop: false } if reachable.contains(&pos) => "??".to_owned(),
                 MapTile::Fogged { shop: false } => "##".to_owned(),
+                MapTile::Boss => "BB".to_owned(),
                 MapTile::Scouted { danger, shop } => {
                     format!("{}{danger}", if shop { '$' } else { 's' })
                 }
@@ -304,6 +313,7 @@ fn map_dump(run: RunView<'_>) -> String {
                         RoomKind::Encounter(Encounter::Treasure) => 't',
                         RoomKind::Encounter(Encounter::Event(_)) => 'v',
                         RoomKind::Encounter(Encounter::Puzzle) => 'p',
+                        RoomKind::Boss => 'B',
                     };
                     format!("{kind}{danger}")
                 }
@@ -381,8 +391,9 @@ fn board_dump(tiles: &Query<(&Tile, &Shown)>, labels: &Query<&Text2d>, height: u
 
 /// The solver's next moves on `game`'s board: every proven-safe hidden
 /// tile, or else the hint's move (unflagging a wrong flag, or the safest
-/// guess). A hinted tile that is flagged is unflagged first. None once the
-/// board is finished.
+/// guess). A hinted tile that is flagged is unflagged first. On a boss
+/// board waiting for the mark, the solver's mark. None once the board is
+/// finished.
 fn solver_moves(game: &Game) -> Vec<Action> {
     let Some(view) = game.board_view() else {
         return Vec::new();
@@ -395,6 +406,12 @@ fn solver_moves(game: &Game) -> Vec<Action> {
         return Vec::new();
     }
     let analysis = analyse(view);
+    if view.status() == BoardStatus::AwaitingMark {
+        return analysis
+            .recommend()
+            .filter(|best| best.mark)
+            .map_or_else(Vec::new, |best| vec![Action::MarkBoss(best.pos)]);
+    }
     let mut safe: Vec<Action> = analysis
         .safe_tiles()
         .filter(|&at| view.tile(at) == Some(TileView::Hidden))
@@ -811,7 +828,8 @@ mod tests {
         game.act(solver_moves(&game)[0]).unwrap();
         let run = game.run_view().unwrap();
         let dump = map_dump(run);
-        let row = dump.lines().nth(4).unwrap();
+        // The boss line first, then floors 6 down to 1: floor 2 is line 5.
+        let row = dump.lines().nth(5).unwrap();
         let column = run.position().column;
         assert_eq!(row.as_bytes()[column * 3], b'p', "{dump}");
         assert!(!dump.contains("encounter:"), "{dump}");
@@ -843,7 +861,8 @@ mod tests {
             }
             let run = game.run_view().unwrap();
             let dump = map_dump(run);
-            let row = dump.lines().nth(4).unwrap();
+            // The boss line first, then floors 6 down to 1: floor 2 is line 5.
+            let row = dump.lines().nth(5).unwrap();
             assert_eq!(row.as_bytes()[column * 3], b'v', "{dump}");
             assert!(
                 dump.contains(&format!("\nencounter: {}\n  1. ", event.name())),
@@ -906,7 +925,8 @@ mod tests {
         let run = mineswept_run::Run::new(0);
         assert_eq!(
             map_dump(run.view()),
-            "## ## ## ## ##\n\
+            "      BB\n\
+             ## ## ## ## ##\n\
              ## ## ## ## ##\n\
              ## ## ## ## ##\n\
              ## ## ## $$ ##\n\

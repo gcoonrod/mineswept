@@ -7,10 +7,11 @@
 //! danger number, on the fogged colour. Known shops carry a shop mark, and
 //! the open shop's panel, an elite's relic offer or an encounter's options
 //! are drawn beside the map: see [`crate::panel`]. An encounter room, which
-//! has no board, is played from this screen.
+//! has no board, is played from this screen. The boss room sits alone above
+//! the middle of the last row, always shown as the boss.
 
 use bevy::prelude::*;
-use mineswept_run::{Encounter, FLOOR_COUNT, MAP_WIDTH, MapPos, MapTile, RoomKind};
+use mineswept_run::{BOSS_ROOM, Encounter, MAP_WIDTH, MapPos, MapTile, RUN_FLOORS, RoomKind};
 
 use crate::camera::FitArea;
 use crate::game::Game;
@@ -43,6 +44,10 @@ pub const SHOP_MARK: Color = Color::srgb(0.48, 0.88, 0.74);
 /// The danger number of a scouted room: muted, on the fogged colour.
 const SCOUTED_LABEL: Color = Color::srgb(0.62, 0.68, 0.8);
 const CURRENT_FRAME: Color = Color::srgb(0.95, 0.78, 0.3);
+/// The boss room: deep crimson, brighter once it can be entered.
+pub const BOSS: Color = Color::srgb(0.45, 0.08, 0.12);
+const BOSS_REACHABLE: Color = Color::srgb(0.7, 0.12, 0.18);
+const BOSS_HOVER: Color = Color::srgb(0.85, 0.2, 0.26);
 
 /// A room on the map screen.
 #[derive(Component, Debug, Clone, Copy)]
@@ -50,6 +55,8 @@ pub struct MapRoom {
     pub pos: MapPos,
     /// Whether the player can enter it from the current room.
     pub reachable: bool,
+    /// Its colour while the pointer isn't over it.
+    pub color: Color,
 }
 
 /// How a room is drawn.
@@ -69,6 +76,8 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
         MapTile::Fogged { shop: false } if reachable => (REACHABLE, "?".to_owned(), Color::WHITE),
         MapTile::Fogged { shop: false } => (FOGGED, String::new(), Color::WHITE),
         MapTile::Scouted { danger, shop: true } => (fog, format!("${danger}"), SHOP_MARK),
+        MapTile::Boss if reachable => (BOSS_REACHABLE, "B".to_owned(), Color::WHITE),
+        MapTile::Boss => (BOSS, "B".to_owned(), Color::WHITE),
         // Never reachable in play: scouted rooms share the entered room's
         // floor. The number shows even when it is 0.
         MapTile::Scouted {
@@ -89,6 +98,8 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
                 RoomKind::Encounter(Encounter::Treasure) => (TREASURE, label, Color::WHITE),
                 RoomKind::Encounter(Encounter::Event(_)) => (EVENT, label, Color::WHITE),
                 RoomKind::Encounter(Encounter::Puzzle) => (PUZZLE, label, Color::WHITE),
+                // The boss room reads as `MapTile::Boss`, entered or not.
+                RoomKind::Boss => (BOSS, "B".to_owned(), Color::WHITE),
             }
         }
     };
@@ -100,7 +111,7 @@ pub fn room_look(tile: MapTile, reachable: bool) -> RoomLook {
 }
 
 /// Where a room is drawn: floor 0 at the bottom, column 0 on the left, the
-/// map centred on the origin.
+/// map centred on the origin, the boss room's row included.
 pub fn room_translation(pos: MapPos) -> Vec2 {
     let step = ROOM_SIZE + ROOM_GAP;
     #[allow(clippy::cast_precision_loss)] // the map is a few rooms across
@@ -108,7 +119,7 @@ pub fn room_translation(pos: MapPos) -> Vec2 {
         pos.column as f32,
         pos.floor as f32,
         MAP_WIDTH as f32,
-        FLOOR_COUNT as f32,
+        RUN_FLOORS as f32,
     );
     Vec2::new(
         (column - (width - 1.0) / 2.0) * step,
@@ -120,7 +131,7 @@ pub fn room_translation(pos: MapPos) -> Vec2 {
 pub fn map_area() -> Rect {
     let step = ROOM_SIZE + ROOM_GAP;
     #[allow(clippy::cast_precision_loss)] // the map is a few rooms across
-    let size = Vec2::new(MAP_WIDTH as f32, FLOOR_COUNT as f32) * step - ROOM_GAP;
+    let size = Vec2::new(MAP_WIDTH as f32, RUN_FLOORS as f32) * step - ROOM_GAP;
     Rect::from_center_size(Vec2::ZERO, size)
 }
 
@@ -180,38 +191,39 @@ fn spawn_map(mut commands: Commands, game: Res<Game>) {
         Transform::from_translation(room_translation(map.current()).extend(-0.5)),
         Pickable::IGNORE,
     ));
-    for floor in 0..map.floors() {
-        for column in 0..map.width() {
-            let pos = MapPos::new(floor, column);
-            let is_reachable = reachable.contains(&pos);
-            let look = room_look(map.tile(pos), is_reachable);
-            let label = commands
-                .spawn((
-                    Text2d::new(look.label),
-                    TextFont::from_font_size(FontSize::Px(30.0)),
-                    TextColor(look.label_color),
-                    Transform::from_xyz(0.0, 0.0, 1.0),
-                ))
-                .id();
-            let mut room = commands.spawn((
-                MapPart,
-                DespawnOnExit(AppState::Map),
-                MapRoom {
-                    pos,
-                    reachable: is_reachable,
-                },
-                Sprite::from_color(look.color, Vec2::splat(ROOM_SIZE)),
-                Transform::from_translation(room_translation(pos).extend(0.0)),
-            ));
-            room.add_child(label);
-            if is_reachable {
-                room.insert(Pickable::default())
-                    .observe(on_room_click)
-                    .observe(on_hover::<PointerOver>(true))
-                    .observe(on_hover::<PointerOut>(false));
-            } else {
-                room.insert(Pickable::IGNORE);
-            }
+    let rooms = (0..map.floors())
+        .flat_map(|floor| (0..map.width()).map(move |column| MapPos::new(floor, column)))
+        .chain([BOSS_ROOM]);
+    for pos in rooms {
+        let is_reachable = reachable.contains(&pos);
+        let look = room_look(map.tile(pos), is_reachable);
+        let label = commands
+            .spawn((
+                Text2d::new(look.label),
+                TextFont::from_font_size(FontSize::Px(30.0)),
+                TextColor(look.label_color),
+                Transform::from_xyz(0.0, 0.0, 1.0),
+            ))
+            .id();
+        let mut room = commands.spawn((
+            MapPart,
+            DespawnOnExit(AppState::Map),
+            MapRoom {
+                pos,
+                reachable: is_reachable,
+                color: look.color,
+            },
+            Sprite::from_color(look.color, Vec2::splat(ROOM_SIZE)),
+            Transform::from_translation(room_translation(pos).extend(0.0)),
+        ));
+        room.add_child(label);
+        if is_reachable {
+            room.insert(Pickable::default())
+                .observe(on_room_click)
+                .observe(on_hover::<PointerOver>(true))
+                .observe(on_hover::<PointerOut>(false));
+        } else {
+            room.insert(Pickable::IGNORE);
         }
     }
 }
@@ -230,10 +242,14 @@ fn on_room_click(
 }
 
 /// Highlights a reachable room while the pointer is over it.
-fn on_hover<E: EntityEvent>(over: bool) -> impl Fn(On<E>, Query<&mut Sprite, With<MapRoom>>) {
+fn on_hover<E: EntityEvent>(over: bool) -> impl Fn(On<E>, Query<(&mut Sprite, &MapRoom)>) {
     move |event, mut rooms| {
-        if let Ok(mut sprite) = rooms.get_mut(event.event_target()) {
-            sprite.color = if over { REACHABLE_HOVER } else { REACHABLE };
+        if let Ok((mut sprite, room)) = rooms.get_mut(event.event_target()) {
+            sprite.color = match (over, room.pos.is_boss_room()) {
+                (true, true) => BOSS_HOVER,
+                (true, false) => REACHABLE_HOVER,
+                (false, _) => room.color,
+            };
         }
     }
 }
@@ -395,10 +411,16 @@ mod tests {
     #[test]
     fn layout() {
         let bottom_left = room_translation(MapPos::new(0, 0));
-        let top_right = room_translation(MapPos::new(FLOOR_COUNT - 1, MAP_WIDTH - 1));
+        // The boss row is the top one: its corner is where a room would be.
+        let top_right = room_translation(MapPos::new(RUN_FLOORS - 1, MAP_WIDTH - 1));
         assert!(bottom_left.x < 0.0 && bottom_left.y < 0.0);
         assert!(top_right.x > 0.0 && top_right.y > 0.0);
         assert_eq!(bottom_left, -top_right, "centred on the origin");
+        // The boss room sits above the middle of the last row.
+        let boss = room_translation(BOSS_ROOM);
+        let below = room_translation(MapPos::new(RUN_FLOORS - 2, MAP_WIDTH / 2));
+        assert_eq!(boss - below, Vec2::new(0.0, ROOM_SIZE + ROOM_GAP));
+        assert_eq!(boss.x, 0.0);
         // Higher floors are higher up; neighbours never overlap.
         let step = ROOM_SIZE + ROOM_GAP;
         let above = room_translation(MapPos::new(1, 0));

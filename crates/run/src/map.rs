@@ -19,8 +19,20 @@ use crate::setup::EventPool;
 /// Rooms on each floor of the map.
 pub const MAP_WIDTH: usize = 5;
 
-/// Floors in a run, one row of the map each.
+/// Floors of the map's grid, one row each. The boss floor comes after them:
+/// see [`BOSS_ROOM`].
 pub const FLOOR_COUNT: usize = FLOORS.len();
+
+/// The boss floor's index: the floor after the grid's last.
+pub const BOSS_FLOOR: usize = FLOOR_COUNT;
+
+/// Floors in a run: the grid's and the boss floor.
+pub const RUN_FLOORS: usize = FLOOR_COUNT + 1;
+
+/// The boss room, alone on the boss floor, in the middle column. It is
+/// reachable from every room on the grid's last floor, and beating its boss
+/// board wins the run.
+pub const BOSS_ROOM: MapPos = MapPos::new(BOSS_FLOOR, MAP_WIDTH / 2);
 
 /// Mixed into the run's seed to derive the map's generator.
 const MAP_SALT: u64 = 0x4D41_505F_454C_4954;
@@ -41,10 +53,17 @@ impl MapPos {
         Self { floor, column }
     }
 
-    /// Whether the position is on the map.
+    /// Whether the position is on the map's grid. The boss room is not:
+    /// see [`MapPos::is_boss_room`].
     #[must_use]
     pub const fn on_map(self) -> bool {
         self.floor < FLOOR_COUNT && self.column < MAP_WIDTH
+    }
+
+    /// Whether the position is the boss room ([`BOSS_ROOM`]).
+    #[must_use]
+    pub const fn is_boss_room(self) -> bool {
+        self.floor == BOSS_ROOM.floor && self.column == BOSS_ROOM.column
     }
 }
 
@@ -60,6 +79,9 @@ pub enum RoomKind {
     /// An encounter: no room board. Its options open as soon as it is
     /// entered, or, for a puzzle, its puzzle opens.
     Encounter(Encounter),
+    /// The boss room: a boss board ([`BOSS_BOARD`](crate::BOSS_BOARD)),
+    /// whose mark wins or loses the run.
+    Boss,
 }
 
 impl RoomKind {
@@ -331,13 +353,16 @@ impl Map {
         }
     }
 
-    /// The kind of room at `pos`.
+    /// The kind of room at `pos`: [`RoomKind::Boss`] for the boss room.
     ///
     /// # Panics
     ///
-    /// Panics if `pos` is off the map.
+    /// Panics if `pos` is neither on the map nor the boss room.
     #[must_use]
     pub fn kind(&self, pos: MapPos) -> RoomKind {
+        if pos.is_boss_room() {
+            return RoomKind::Boss;
+        }
         assert!(pos.on_map(), "{pos:?} is off the map");
         if self.elites[pos.floor][pos.column] {
             RoomKind::Elite
@@ -353,13 +378,18 @@ impl Map {
     }
 
     /// The danger number of `pos`: how many of its up to 8 neighbours, on
-    /// its own floor and the floors on either side, are elites.
+    /// its own floor and the floors on either side, are elites. The boss
+    /// room is off the grid and has none: 0, which the player's view never
+    /// shows ([`MapTile::Boss`](crate::MapTile::Boss)).
     ///
     /// # Panics
     ///
-    /// Panics if `pos` is off the map.
+    /// Panics if `pos` is neither on the map nor the boss room.
     #[must_use]
     pub fn danger(&self, pos: MapPos) -> u8 {
+        if pos.is_boss_room() {
+            return 0;
+        }
         assert!(pos.on_map(), "{pos:?} is off the map");
         let count = neighbours(pos)
             .filter(|&n| self.kind(n) == RoomKind::Elite)
@@ -368,12 +398,15 @@ impl Map {
     }
 
     /// The rooms the player may move to from `pos`: those touching it on the
-    /// next floor, in column order. None from the last floor.
+    /// next floor, in column order. From the grid's last floor, only the
+    /// boss room, whatever the column; none from the boss room.
     pub fn reachable(pos: MapPos) -> impl Iterator<Item = MapPos> {
         let next = pos.floor + 1;
-        (pos.column.saturating_sub(1)..=pos.column + 1)
+        let to_boss = next == BOSS_FLOOR;
+        let grid = (pos.column.saturating_sub(1)..=pos.column + 1)
             .map(move |column| MapPos::new(next, column))
-            .filter(|n| n.on_map())
+            .filter(move |n| !to_boss && n.on_map());
+        grid.chain(to_boss.then_some(BOSS_ROOM))
     }
 }
 
@@ -416,6 +449,7 @@ pub const fn room_config(floor: usize, kind: RoomKind, level: u8) -> Option<Boar
     match kind {
         RoomKind::Ordinary | RoomKind::Shop => Some(floor_config(floor, level)),
         RoomKind::Elite => Some(elite_config(floor, level)),
+        RoomKind::Boss => Some(crate::BOSS_BOARD),
         RoomKind::Encounter(_) => None,
     }
 }
